@@ -1,7 +1,7 @@
 import { ico } from './icons'
 import { confirmar } from './ui'
 import { renderFases } from './fases'
-import { api, fmtDur, fmtSize, subir, type ArchivoInfo, type Miniatura, type Tipo, type ProyectoInfo, type ProyectoResumen, type Referencia, type Trabajo } from './api'
+import { api, fmtDur, fmtSize, subir, type ArchivoInfo, type Miniatura, type Tipo, type TipoVideo, type ProyectoInfo, type ProyectoResumen, type Trabajo } from './api'
 
 const root = () => document.getElementById('shell')!
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!)
@@ -36,16 +36,9 @@ const tilesMat = (m: ProyectoInfo['material'], vacio = 'Aún no agregas material
       <button class="trash" data-del="${esc(f.id)}" data-nombre="${esc(f.name)}" data-modo="${f.modo}" title="${f.modo === 'enlace' ? 'Quitar del proyecto (tu archivo no se borra)' : 'Borrar la copia del proyecto'}">${ico('trash')}</button></div>
   </div>`).join('') : `<p class="dim">${vacio}</p>`
 
-const tilesRef = (refs: Referencia[], linked: Set<string>) => refs.length ? refs.map(r => `
-  <div class="tile ${linked.has(r.id) ? 'sel' : ''} ${r.existe ? '' : 'missing'}"><div class="thumb">${thumb(r.preview)}</div>
-    <div class="cap"><label class="nm" title="${esc(r.nombre)}"><input type="checkbox" data-ref="${esc(r.id)}" ${linked.has(r.id) ? 'checked' : ''}/> ${esc(r.nombre)}</label>
-      <span class="dim small">${fmtSize(r.size)}${r.perfilDeEstilo ? ` · estilo ${ico('check')}` : ''}</span>${modoChip(r.modo, r.existe)}
-      ${!r.existe && r.modo === 'enlace' ? `<button class="mini" data-ubicarref="${esc(r.id)}">Ubicar</button>` : ''}
-      <button class="trash" data-delref="${esc(r.id)}" data-nombre="${esc(r.nombre)}" data-modo="${r.modo}" title="${r.modo === 'enlace' ? 'Quitar de la biblioteca (tu archivo no se borra)' : 'Borrar la copia de la biblioteca'}">${ico('trash')}</button></div>
-  </div>`).join('') : '<p class="dim">Aún no hay referencias. Agrega una abajo.</p>'
+const signature = (info: ProyectoInfo) => JSON.stringify(info.material.map(f => [f.id, f.rol, f.analizado, f.preview.listo, f.existe, f.modo, !!f.ritmo]))
 
-const signature = (info: ProyectoInfo, refs: Referencia[]) =>
-  JSON.stringify([info.material.map(f => [f.id, f.rol, f.analizado, f.preview.listo, f.existe, f.modo, !!f.ritmo]), refs.map(r => [r.id, r.preview.listo, r.existe, r.modo])])
+const TIPO_TXT: Record<TipoVideo, string> = { hablado: 'Hablando a cámara', voz: 'Voz en off', libre: 'Edición libre' }
 
 const cardThumb = (pv: ProyectoResumen['preview']) => !pv
   ? '<div class="ph"><span>Sin video aún</span></div>'
@@ -60,6 +53,7 @@ const tarjetas = (ps: ProyectoResumen[]) => ps.map(p => `
     <button class="cardlink" data-slug="${p.slug}" data-editor="${p.tieneEditor ? 1 : 0}" data-guion="${p.guionPendiente ? 1 : 0}">
       <div class="card-title">${esc(p.name)}</div>
       <div class="chips">
+        <span class="chip dim">${TIPO_TXT[p.tipoVideo ?? 'hablado']}</span>
         ${p.procesado ? '<span class="chip ok">Editado</span>' : `<span class="chip">${p.material ? `${p.material} video${p.material > 1 ? 's' : ''}` : 'Sin material'}</span>`}
         ${p.duracion ? `<span class="chip">${fmtDur(p.duracion)}</span>` : ''}
       </div>
@@ -89,13 +83,19 @@ export async function renderHome() {
     </div>
     ${faltan.length ? `<div class="warn">Falta instalar: ${faltan.join(' · ')}. Pídele a Claude: “instala lo que falta”.</div>` : ''}
     ${st.proyectos.length ? `<div class="grid" id="grid">${tarjetas(st.proyectos)}</div>`
-    : `<div class="empty"><p>Aún no tienes proyectos.</p><p class="dim">Crea el primero: le pones nombre, subes tus videos y listo.</p></div>`}
-    <div class="dim small foot">Biblioteca: <code>${esc(st.biblioteca)}</code> · ${st.referencias.length} referencia${st.referencias.length === 1 ? '' : 's'} guardada${st.referencias.length === 1 ? '' : 's'}</div>
+    : `<div class="empty"><p>Aún no tienes proyectos.</p><p class="dim">Crea el primero: le pones nombre, eliges qué vas a editar y listo.</p></div>`}
+    <div class="dim small foot">Biblioteca: <code>${esc(st.biblioteca)}</code></div>
   </div>
   <div class="modal" id="modal" hidden>
     <form class="modal-box" id="form">
       <h2>Nuevo proyecto</h2>
       <label>Nombre del proyecto<input id="pn" type="text" placeholder="Ej: Video de objeciones" required autofocus /></label>
+      <p class="tipos-lbl">¿Qué vas a editar?</p>
+      <div class="tipos">
+        <label class="tipo"><input type="radio" name="tipo" value="hablado" checked /><b>Hablando a cámara</b><span class="dim">Te grabaste hablando. Paso tu voz a texto, revisas el guion y edito el video.</span></label>
+        <label class="tipo"><input type="radio" name="tipo" value="voz" /><b>Voz en off</b><span class="dim">Subes tu voz y tus tomas, o describes qué poner encima, y armo el video.</span></label>
+        <label class="tipo"><input type="radio" name="tipo" value="libre" /><b>Edición libre</b><span class="dim">Editor en blanco: subes lo que quieras y editas a tu gusto.</span></label>
+      </div>
       <div class="row"><button type="button" id="cancel">Cancelar</button><button class="primary" type="submit">Crear</button></div>
     </form>
   </div>`
@@ -106,7 +106,8 @@ export async function renderHome() {
   document.getElementById('form')!.addEventListener('submit', async e => {
     e.preventDefault()
     const name = (document.getElementById('pn') as HTMLInputElement).value
-    try { const p = await api.crearProyecto(name); go(`#/p/${p.slug}`) } catch (err) { alert((err as Error).message) }
+    const tipo = (document.querySelector<HTMLInputElement>('input[name="tipo"]:checked')?.value ?? 'hablado') as TipoVideo
+    try { const p = await api.crearProyecto(name, tipo); go(tipo === 'libre' ? `#/editor/${p.slug}` : `#/p/${p.slug}`) } catch (err) { alert((err as Error).message) }
   })
   const bindCards = () => {
     root().querySelectorAll<HTMLElement>('.cardlink').forEach(c => { c.onclick = () => go(c.dataset.editor === '1' ? `#/editor/${c.dataset.slug}` : c.dataset.guion === '1' ? `#/p/${c.dataset.slug}/guion` : `#/p/${c.dataset.slug}`) })     // con edición: directo al editor; la página de proyecto es solo para la primera edición
@@ -151,65 +152,75 @@ function jobHtml(j: Trabajo) {
 
 export async function renderProject(slug: string) {
   root().innerHTML = '<div class="page"><p class="dim">Cargando…</p></div>'
-  let info: ProyectoInfo, refs: Referencia[]
-  try { [info, refs] = await Promise.all([api.proyecto(slug), api.referencias()]) }
+  let info: ProyectoInfo
+  try { info = await api.proyecto(slug) }
   catch (e) { root().innerHTML = `<div class="page"><button id="back">${ico('arrow-left')} Proyectos</button><div class="warn">${esc((e as Error).message)}</div></div>`; document.getElementById('back')!.onclick = () => go('#/'); return }
+  const voz = info.tipoVideo === 'voz'
+  const principal = (i: ProyectoInfo) => i.material.filter(f => f.rol === 'principal')
+  const apoyos = (i: ProyectoInfo) => i.material.filter(f => f.rol === 'apoyo')
 
-  const linked = new Set(info.referencias)
-
+  // "Hablando a cámara": solo los videos con el guion → pasar a texto y revisar. "Voz en off": la voz + las tomas o una descripción → Claude arma el video.
   root().innerHTML = `
   <div class="page">
     ${BRAND}
     <div class="proj-top">
       <button id="back">${ico('arrow-left')} Proyectos</button>
-      <h1>${esc(info.name)}</h1>
+      <h1>${esc(info.name)}</h1><span class="chip dim">${TIPO_TXT[info.tipoVideo ?? 'hablado']}</span>
     </div>
-    <div id="fases"></div>
-
+    ${voz ? '' : '<div id="fases"></div>'}
+    ${voz ? `
     <section>
-      <h2>1 · Contenido principal <small class="dim">del que sale el guion</small></h2>
-      <div class="drop" id="dropMat"><p>Arrastra aquí tus videos principales</p><p class="dim small">o</p><button class="primary" id="pickMat">Añadir videos</button></div>
-      <div class="tiles" id="matList">${tilesMat(info.material.filter(f => f.rol === 'principal'))}</div>
+      <h2>1 · Tu voz <small class="dim">el audio (o video) con tu voz en off</small></h2>
+      <div class="drop" id="dropMat"><p>Arrastra aquí el archivo de tu voz</p><p class="dim small">o</p><button class="primary" id="pickMat">Elegir archivo</button></div>
+      <div class="tiles" id="matList">${tilesMat(principal(info), 'Aún no agregas tu voz.')}</div>
       <div id="upl"></div>
-      <h3 class="sub">Cámaras adicionales <small class="dim">otro ángulo del mismo video o grabación de pantalla · se sincronizan con el audio del principal (próximamente)</small></h3>
-      <div class="tiles" id="camList">${tilesMat(info.material.filter(f => f.rol === 'camara'), 'Sin cámaras adicionales.')}</div>
-      <button id="pickCam">+ Añadir cámara</button><div id="uplCam"></div>
     </section>
-
     <section>
-      <h2>2 · Tomas de apoyo <small class="dim">material grabado para ilustrar el video · se usan sin audio</small></h2>
-      <div class="drop small" id="dropApoyo"><span>Arrastra tomas de apoyo (videos o imágenes) o </span><button class="primary" id="pickApoyo">añadir tomas</button></div>
-      <div class="tiles" id="apoyoList">${tilesMat(info.material.filter(f => f.rol === 'apoyo'), 'Aún no agregas tomas de apoyo.')}</div>
+      <h2>2 · Lo que va sobre la voz</h2>
+      <h3 class="sub">Tus tomas <small class="dim">(opcional) videos o imágenes que quieres que use · sin su audio</small></h3>
+      <div class="drop small" id="dropApoyo"><span>Arrastra tus tomas (videos o imágenes) o </span><button class="primary" id="pickApoyo">añadir tomas</button></div>
+      <div class="tiles" id="apoyoList">${tilesMat(apoyos(info), 'Sin tomas: usaré tu descripción.')}</div>
       <div id="uplApoyo"></div>
-      <p class="dim small">De cada toma se sacan fotogramas para que Claude sepa qué muestra y dónde puede usarse.</p>
+      <h3 class="sub">Qué quieres que ponga <small class="dim">${apoyos(info).length ? '(opcional) cómo usar tus tomas, estilo, qué resaltar' : 'describe qué imágenes, animaciones o textos van con tu voz'}</small></h3>
+      <textarea id="notas" class="notas-grande" rows="4" placeholder="Ej: animaciones simples con iconos de cada idea, tono cercano, colores de mi marca…">${esc(info.notas ?? '')}</textarea>
     </section>
-
     <section>
-      <h2>3 · Referencias <small class="dim">estilos que quieres copiar · se guardan para todos tus proyectos</small></h2>
-      <div class="tiles" id="refList">${tilesRef(refs, linked)}</div>
-      <div class="drop small" id="dropRef"><span>Arrastra referencias aquí o </span><button class="primary" id="pickRef">elegir archivos</button></div>
-      <div id="uplRef"></div>
+      <button class="primary big wide" id="crear" disabled>Crear mi video</button>
+      <p class="dim small">Paso tu voz a texto (con el segundo exacto de cada palabra), armo el video con tus tomas o con lo que describiste y te lo dejo en el editor. Los subtítulos los añades después en el editor, si los quieres.</p>
+      <div id="job"></div>
+    </section>` : `
+    <section>
+      <h2>Tus videos hablando a cámara <small class="dim">de aquí sale el guion</small></h2>
+      <div class="drop" id="dropMat"><p>Arrastra aquí los videos donde hablas</p><p class="dim small">o</p><button class="primary" id="pickMat">Añadir videos</button></div>
+      <div class="tiles" id="matList">${tilesMat(principal(info))}</div>
+      <div id="upl"></div>
     </section>
-
     <section>
-      <h2>4 · Recomendaciones <small class="dim">(opcional) · estilo, tono, qué resaltar o evitar; las leo al proponer y editar</small></h2>
-      <textarea id="notas" class="notas-grande" rows="4" placeholder="Ej: que se sienta dinámico y moderno, tono cercano, no mostrar precios al inicio…">${esc(info.notas ?? '')}</textarea>
-    </section>
-
-    <section>
-      <button class="primary big wide" id="recortar" ${info.material.some(f => f.tipo === 'video' && f.rol === 'principal') ? '' : 'disabled'}>Recortar silencios y revisar guion</button>
-      <p class="dim small">Convierte el audio en texto y quita los silencios. Luego revisas el guion por secciones: reordenas, borras palabras y sigues al siguiente paso.</p>
+      <button class="primary big wide" id="recortar" disabled>Continuar: pasar a texto y revisar guion</button>
+      <p class="dim small">Paso tu voz a texto, quito silencios y muletillas, y revisas el guion por secciones. Las tomas de apoyo y los subtítulos se añaden después, en el editor.</p>
       ${info.guionPendiente ? `<button class="big wide" id="irGuion">Continuar la revisión del guion</button>` : ''}
       <div id="job"></div>
-    </section>
-
-
+    </section>`}
   </div>`
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+  const $o = (id: string) => document.getElementById(id)
   $('back').onclick = () => go('#/')
-  { let t = 0; const nt = $('notas') as HTMLTextAreaElement; nt.oninput = () => { clearTimeout(t); t = window.setTimeout(() => { void fetch(`/api/proyectos/${slug}/notas-edicion`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ texto: nt.value }) }) }, 600) } }
-  void renderFases($('fases'), slug, 1, () => go(`#/p/${slug}/guion`), !!info.guionPendiente)
+  if (!voz) void renderFases($('fases'), slug, 1, () => go(`#/p/${slug}/guion`), !!info.guionPendiente)
+
+  let cur = info
+  const hayVideo = () => principal(cur).some(f => f.tipo === 'video')
+  const hayVoz = () => principal(cur).some(f => f.tipo !== 'imagen')
+  const notasTxt = () => ($o('notas') as HTMLTextAreaElement | null)?.value.trim() ?? ''
+  let trabajando = false
+  /** El botón principal se activa solo cuando hay lo necesario; mientras corre un trabajo, se bloquea. */
+  const actualizarBoton = () => {
+    if (voz) ($('crear') as HTMLButtonElement).disabled = trabajando || !hayVoz() || (!apoyos(cur).length && !notasTxt())
+    else ($('recortar') as HTMLButtonElement).disabled = trabajando || !hayVideo()
+  }
+  actualizarBoton()
+  { const nt = $o('notas') as HTMLTextAreaElement | null; let t = 0
+    if (nt) nt.oninput = () => { actualizarBoton(); clearTimeout(t); t = window.setTimeout(() => { void api.guardarNotas(slug, nt.value) }, 600) } }
 
   // --- agregar archivos: ENLAZAR (no copiar). Copiar solo si no se puede encontrar el original --------------------
   type Enlazar = (a: ArchivoInfo[]) => Promise<{ enlazados: string[]; noEncontrados: string[] }>
@@ -220,15 +231,15 @@ export async function renderProject(slug: string) {
       catch (e) { box.insertAdjacentHTML('beforeend', `<div class="warn">${esc(f.name)}: ${esc((e as Error).message)}</div>`); return }
     }
   }
-  async function agregarArrastrados(files: FileList, box: HTMLElement, enlazar: Enlazar, urlCopia: string, soloVideo: boolean) {
-    const vids = [...files].filter(f => (soloVideo ? VIDEO.test(f.name) || f.type.startsWith('video/') : MATERIAL.test(f.name) || /^(video|audio|image)\//.test(f.type)))
-    if (!vids.length) { box.innerHTML = `<div class="warn">Esos archivos no parecen ${soloVideo ? 'videos' : 'videos, música ni imágenes'}.</div>`; return }
+  async function agregarArrastrados(files: FileList, box: HTMLElement, enlazar: Enlazar, urlCopia: string, acepta: RegExp) {
+    const vids = [...files].filter(f => acepta.test(f.name))
+    if (!vids.length) { box.innerHTML = '<div class="warn">Esos archivos no son compatibles aquí.</div>'; return }
     box.innerHTML = '<p class="dim small">Buscando los archivos originales…</p>'
     const r = await enlazar(vids.map(f => ({ name: f.name, size: f.size, lastModified: f.lastModified })))
     const faltan = vids.filter(f => r.noEncontrados.includes(f.name))
     if (faltan.length) {
       const total = faltan.reduce((s, f) => s + f.size, 0)
-      const ok = await confirmar('No encuentro el original', `No pude encontrar en tu disco ${faltan.length === 1 ? 'el original de' : 'los originales de'} <b>${faltan.map(f => esc(f.name)).join(', ')}</b>. Habría que <b>copiarlo al proyecto</b> (ocupa ${fmtSize(total)} más). Si prefieres no duplicar, cancela y usa <b>Elegir archivos</b>.`, 'Copiar', false)
+      const ok = await confirmar('No encuentro el original', `No pude encontrar en tu disco ${faltan.length === 1 ? 'el original de' : 'los originales de'} <b>${faltan.map(f => esc(f.name)).join(', ')}</b>. Habría que <b>copiarlo al proyecto</b> (ocupa ${fmtSize(total)} más). Si prefieres no duplicar, cancela y usa el botón para elegir archivos.`, 'Copiar', false)
       if (ok) await copiarVarios(faltan, urlCopia, box)
     }
     await renderProject(slug)
@@ -238,20 +249,16 @@ export async function renderProject(slug: string) {
     try { await fn() } catch (e) { box.innerHTML = `<div class="warn">${esc((e as Error).message)}</div>`; btn.textContent = t; (btn as HTMLButtonElement).disabled = false; return }
     await renderProject(slug)
   }
-  const wireDrop = (zone: HTMLElement, pick: HTMLElement, elegirFn: () => Promise<{ agregados: string[]; cancelado: boolean }>, enlazar: Enlazar, urlCopia: string, box: HTMLElement, soloVideo: boolean) => {
+  const wireDrop = (zone: HTMLElement, pick: HTMLElement, elegirFn: () => Promise<{ agregados: string[]; cancelado: boolean }>, enlazar: Enlazar, urlCopia: string, box: HTMLElement, acepta: RegExp) => {
     pick.onclick = () => { void elegir(elegirFn, pick, box) }
     zone.ondragover = e => { e.preventDefault(); zone.classList.add('over') }
     zone.ondragleave = () => zone.classList.remove('over')
-    zone.ondrop = e => { e.preventDefault(); zone.classList.remove('over'); if (e.dataTransfer?.files.length) void agregarArrastrados(e.dataTransfer.files, box, enlazar, urlCopia, soloVideo) }
+    zone.ondrop = e => { e.preventDefault(); zone.classList.remove('over'); if (e.dataTransfer?.files.length) void agregarArrastrados(e.dataTransfer.files, box, enlazar, urlCopia, acepta) }
   }
-  wireDrop($('dropMat'), $('pickMat'), () => api.elegirMaterial(slug), a => api.enlazarMaterial(slug, a), `/api/proyectos/${slug}/material`, $('upl'), false)
-  $('pickCam').onclick = () => { void elegir(() => api.elegirMaterial(slug, 'camara'), $('pickCam'), $('uplCam')) }
-  wireDrop($('dropApoyo'), $('pickApoyo'), () => api.elegirMaterial(slug, 'apoyo'), a => api.enlazarMaterial(slug, a, 'apoyo'), `/api/proyectos/${slug}/material?rol=apoyo`, $('uplApoyo'), false)
-  wireDrop($('dropRef'), $('pickRef'), () => api.elegirReferencias(slug), a => api.enlazarReferencias(a, slug), `/api/referencias?proyecto=${slug}`, $('uplRef'), true)
+  wireDrop($('dropMat'), $('pickMat'), () => api.elegirMaterial(slug), a => api.enlazarMaterial(slug, a), `/api/proyectos/${slug}/material`, $('upl'), voz ? /\.(mp4|mov|m4v|mkv|webm|avi|mp3|wav|m4a|aac|flac|ogg|aiff?)$/i : VIDEO)
+  if (voz) wireDrop($('dropApoyo'), $('pickApoyo'), () => api.elegirMaterial(slug, 'apoyo'), a => api.enlazarMaterial(slug, a, 'apoyo'), `/api/proyectos/${slug}/material?rol=apoyo`, $('uplApoyo'), MATERIAL)
 
-  // --- tarjetas: borrar, elegir referencias y refrescar miniaturas ---------------------------------------
-  let cur = { info, refs }
-  let pollTimer = 0
+  // --- tarjetas: borrar, ubicar y refrescar miniaturas ---------------------------------------
   function bindTiles() {
     root().querySelectorAll<HTMLElement>('[data-del]').forEach(b => {
       b.onclick = async () => {
@@ -263,57 +270,35 @@ export async function renderProject(slug: string) {
         await api.borrarMaterial(slug, b.dataset.del!); await renderProject(slug)
       }
     })
-    root().querySelectorAll<HTMLElement>('[data-delref]').forEach(b => {
-      b.onclick = async () => {
-        const n = esc(b.dataset.nombre ?? '')
-        const ok = b.dataset.modo === 'enlace'
-          ? await confirmar('Eliminar referencia', `Se elimina <b>${n}</b> de tu biblioteca y ya no aparece en ningún proyecto. <b>Tu archivo original no se borra.</b>`, 'Eliminar')
-          : await confirmar('Eliminar referencia', `Se borra la copia de <b>${n}</b> de tu biblioteca y desaparece de todos los proyectos. Esto no se puede deshacer.`, 'Eliminar')
-        if (!ok) return
-        await api.borrarReferencia(b.dataset.delref!); await renderProject(slug)
-      }
-    })
     root().querySelectorAll<HTMLElement>('[data-ubicar]').forEach(b => { b.onclick = async () => { b.textContent = '…'; await api.ubicarMaterial(slug, b.dataset.ubicar!); await renderProject(slug) } })
-    root().querySelectorAll<HTMLElement>('[data-ubicarref]').forEach(b => { b.onclick = async () => { b.textContent = '…'; await api.ubicarReferencia(b.dataset.ubicarref!); await renderProject(slug) } })
-    root().querySelectorAll<HTMLInputElement>('[data-ref]').forEach(c => {
-      c.onchange = async () => {
-        const ids = [...root().querySelectorAll<HTMLInputElement>('[data-ref]:checked')].map(x => x.dataset.ref!)
-        await api.setReferencias(slug, ids)
-        c.closest('.tile')?.classList.toggle('sel', c.checked)
-      }
-    })
   }
-  const pendientes = (i: ProyectoInfo, r: Referencia[]) => i.material.some(f => !f.preview.listo || (f.rol === 'apoyo' && !f.analizado && f.tipo !== 'audio') || (f.tipo === 'audio' && !f.ritmo && f.existe)) || r.some(x => !x.preview.listo)
+  const pendientes = (i: ProyectoInfo) => i.material.some(f => !f.preview.listo || (f.rol === 'apoyo' && !f.analizado && f.tipo !== 'audio'))
   async function poll() {
     if (!document.getElementById('matList') || location.hash !== `#/p/${slug}`) return
     try {
-      const [i2, r2] = await Promise.all([api.proyecto(slug), api.referencias()])
-      if (signature(i2, r2) !== signature(cur.info, cur.refs)) {   // solo redibuja si cambió algo (no corta un video en reproducción)
-        const linked2 = new Set(i2.referencias)
-        $('matList').innerHTML = tilesMat(i2.material.filter(f => f.rol === 'principal')); $('camList').innerHTML = tilesMat(i2.material.filter(f => f.rol === 'camara'), 'Sin cámaras adicionales.'); $('apoyoList').innerHTML = tilesMat(i2.material.filter(f => f.rol === 'apoyo'), 'Aún no agregas tomas de apoyo.'); $('refList').innerHTML = tilesRef(r2, linked2); bindTiles()
+      const i2 = await api.proyecto(slug)
+      if (signature(i2) !== signature(cur)) {   // solo redibuja si cambió algo (no corta un video en reproducción)
+        $('matList').innerHTML = tilesMat(principal(i2), voz ? 'Aún no agregas tu voz.' : undefined)
+        const al = $o('apoyoList'); if (al) al.innerHTML = tilesMat(apoyos(i2), 'Sin tomas: usaré tu descripción.')
+        bindTiles()
       }
-      cur = { info: i2, refs: r2 }
-      if (pendientes(i2, r2)) pollTimer = window.setTimeout(poll, 2500)
-    } catch { pollTimer = window.setTimeout(poll, 4000) }
+      cur = i2; actualizarBoton()
+      if (pendientes(i2)) window.setTimeout(poll, 2500)
+    } catch { window.setTimeout(poll, 4000) }
   }
   bindTiles()
-  if (pendientes(info, refs)) pollTimer = window.setTimeout(poll, 2500)
-  void pollTimer
+  if (pendientes(info)) window.setTimeout(poll, 2500)
 
-  // --- botón 1: recortar silencios y errores ---------------------------------------------------------------
+  // --- botón principal: "Continuar" (pasar a texto y revisar guion) o "Crear mi video" (voz en off) ---------------
   const jobBox = $('job')
-  let trabajando = false
-  const hayVideo = () => cur.info.material.some(f => f.tipo === 'video' && f.rol === 'principal')
-  /** Mientras corre un trabajo, las dos opciones se bloquean; al terminar con error o cancelar se liberan. */
-  const bloquear = (v: boolean) => { trabajando = v; ;($('recortar') as HTMLButtonElement).disabled = v || !hayVideo() }
   async function seguir(jobId: string) {
-    bloquear(true)
+    trabajando = true; actualizarBoton()
     for (;;) {
       const j = await api.trabajo(jobId)
       jobBox.innerHTML = jobHtml(j)
       if (j.status !== 'running') {
-        if (j.status === 'done') go(`#/p/${slug}/guion`)
-        else bloquear(false)
+        if (j.status === 'done') go(voz ? `#/p/${slug}/editando` : `#/p/${slug}/guion`)
+        else { trabajando = false; actualizarBoton() }
         return
       }
       await new Promise(r => setTimeout(r, 700))
@@ -324,10 +309,13 @@ export async function renderProject(slug: string) {
     b.disabled = true; b.textContent = 'Cancelando…'
     try { await api.cancelarTrabajo(b.dataset.cancelar!) } catch { b.disabled = false; b.textContent = 'Cancelar' }
   }
-  if (info.guionPendiente) $('irGuion').onclick = () => go(`#/p/${slug}/guion`)
-  $('recortar').onclick = async () => {
-    try { const { jobId } = await api.procesar(slug); if (jobId) void seguir(jobId) } catch (e) { jobBox.innerHTML = `<div class="warn">${esc((e as Error).message)}</div>` }
+  const ig = $o('irGuion'); if (ig) ig.onclick = () => go(`#/p/${slug}/guion`)
+  const lanzar = async (fn: () => Promise<{ jobId?: string }>) => {
+    try { if (voz) await api.guardarNotas(slug, ($o('notas') as HTMLTextAreaElement).value); const { jobId } = await fn(); if (jobId) void seguir(jobId) }
+    catch (e) { jobBox.innerHTML = `<div class="warn">${esc((e as Error).message)}</div>` }
   }
+  if (voz) $('crear').onclick = () => void lanzar(() => api.vozEnOff(slug))
+  else $('recortar').onclick = () => void lanzar(() => api.procesar(slug))
 
   // si había un trabajo en marcha (saliste y volviste), retoma el progreso
   void api.trabajoActivo(slug).then(j => { if (j) void seguir(j.id) })

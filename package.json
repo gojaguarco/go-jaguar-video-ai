@@ -15,6 +15,7 @@
     "vigilar": "node scripts/vigilar-solicitudes.mjs",
     "solicitud": "node scripts/solicitud.mjs",
     "progreso": "node scripts/progreso.mjs",
+    "marca": "node scripts/marca.mjs",
     "nota-estilo": "node scripts/nota-estilo.mjs",
     "aprender": "python3 scripts/aprender.py"
   },

@@ -11,6 +11,7 @@
   <div id="shell" hidden></div>
   <div id="app" hidden>
     <header>
+      <button id="menubtn" data-ico="menu" title="Funciones: subtítulos, tomas de apoyo, marcas de estilos…" aria-haspopup="true" aria-expanded="false"></button>
       <a class="brand small" id="home" href="#/" title="Ir a todos mis proyectos"><img src="/logo.svg" alt="Go Jaguar" /><span>Video AI</span></a>
       <span class="grow"></span>
       <input id="pname" type="text" readonly aria-label="Nombre del proyecto" title="Doble clic para cambiar el nombre" />
@@ -21,6 +22,14 @@
       <button id="export" class="primary" data-ico="download" title="Exportar a MP4">Exportar</button>
       <span id="stats" hidden></span>
     </header>
+    <div id="menu" class="menu" hidden role="menu">
+      <button role="menuitem" id="m-subs"><b>Generar subtítulos</b><span>Sincronizados con tu voz; eliges con qué marca</span></button>
+      <button role="menuitem" disabled><b>Generar transiciones</b><span>Próximamente</span></button>
+      <button role="menuitem" disabled><b>Generar animaciones</b><span>Próximamente</span></button>
+      <button role="menuitem" disabled><b>Generar efectos de sonido</b><span>Próximamente</span></button>
+      <button role="menuitem" id="m-apoyo"><b>Tomas de apoyo</b><span>Eliges tus videos o imágenes y Claude los ubica</span></button>
+      <button role="menuitem" id="m-marcas"><b>Marca de estilos</b><span>Crea marcas y enséñales tu estilo</span></button>
+    </div>
     <main>
       <section id="stage">
         <div class="canvaswrap"><canvas id="preview"></canvas><div id="loading">Cargando…</div></div>
@@ -36,10 +45,12 @@
           <button id="fullscreen" class="pbtn" data-ico="fullscreen" title="Pantalla completa (F)"></button>
         </div>
       </section>
+      <div id="splitH" title="Arrastra para cambiar el ancho del panel de medios (doble clic: tamaño original)"></div>
       <aside id="inspector"></aside>
     </main>
     <div id="backdrop"></div>
     <div id="tlwrap">
+      <div id="splitV" title="Arrastra para agrandar o achicar las pistas (doble clic: tamaño original)"></div>
       <div id="tools">
         <button id="undo" data-ico="undo" title="Deshacer (Ctrl/Cmd+Z)"></button>
         <button id="redo" data-ico="redo" title="Rehacer (Ctrl/Cmd+Shift+Z)"></button>

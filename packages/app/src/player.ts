@@ -323,6 +323,9 @@ export class Player {
           else if (key !== this.layerKey) { this.wanted = { asset, idx, key }; void this.pump() }
         }
         if (this.playing) asset.source.prefetch(idx, 6)
+      } else {     // una FOTO en la pista principal: imagen fija, con el mismo encuadre, zoom y color que un video
+        const img = this.images.get(loc.placed.clip.assetId), key = `img:${loc.placed.clip.assetId}`, fk = this.keyNow()
+        if (img && (key !== this.layerKey || fk !== this.fxKey)) { this.blit(img); this.layerKey = key; this.fxKey = fk }
       }
     } else {
       this.layerCtx.fillStyle = '#000'; this.layerCtx.fillRect(0, 0, W, H); this.layerKey = ''
@@ -477,9 +480,9 @@ export class Player {
   }
 
   /** Dibuja el frame ajustado al lienzo (sin deformar): videos verticales quedan con barras. */
-  private blit(f: VideoFrame) {
-    const fw = f.displayWidth || f.codedWidth, fh = f.displayHeight || f.codedHeight
-    this.mainDims = { fw, fh }; this.lastFrame = f
+  private blit(f: VideoFrame | ImageBitmap) {
+    const fw = f instanceof ImageBitmap ? f.width : f.displayWidth || f.codedWidth, fh = f instanceof ImageBitmap ? f.height : f.displayHeight || f.codedHeight
+    this.mainDims = { fw, fh }; if (!(f instanceof ImageBitmap)) this.lastFrame = f
     const k = Math.min(W / fw, H / fh), z = this.fx.zoom, w = fw * k * z, h = fh * k * z
     this.layerCtx.fillStyle = '#000'; this.layerCtx.fillRect(0, 0, W, H)
     const dx = this.fx.shift * (fw * k * (z - 1)) / 2   // el efecto "slide" desplaza la ventana de recorte

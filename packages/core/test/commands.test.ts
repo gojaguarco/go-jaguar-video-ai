@@ -265,3 +265,32 @@ suite('capas: el fondo va debajo del texto', () => {
     expect(store.project.layers.map(l => (l.type === 'graphic' ? l.template : l.type))).toEqual(['fondo', 'contador'])
   })
 })
+
+suite('insert_clip (botón + de Medios)', () => {
+  const base = () => {
+    const s = new Store(createProject('t'))
+    execBatch(s, [
+      { op: 'import_asset', asset: { id: 'a1', name: 'v', proxy: 'p', original: 'o', duration: 10, fps: 30, width: 1080, height: 1920 } },
+      { op: 'import_asset', asset: { id: 'i1', name: 'foto', kind: 'image', proxy: 'f.jpg', original: 'f.jpg', duration: 3600, fps: 0, width: 800, height: 800 } },
+      { op: 'add_clip', asset: 'a1', src_in: 0, src_out: 4 }, { op: 'add_clip', asset: 'a1', src_in: 5, src_out: 9 },
+    ])
+    return s
+  }
+  it('a mitad de un clip lo corta y mete el nuevo en medio', () => {
+    const s = base()
+    exec(s, { op: 'insert_clip', asset: 'a1', at: 2, src_in: 0, src_out: 1 })
+    expect(s.project.clips.map(c => [c.srcIn, c.srcOut])).toEqual([[0, 2], [0, 1], [2, 4], [5, 9]])
+  })
+  it('en 0 va al final; una imagen dura 3 s', () => {
+    const s = base()
+    exec(s, { op: 'insert_clip', asset: 'i1', at: 0 })
+    const c = s.project.clips.at(-1)!
+    expect([c.assetId, c.srcOut - c.srcIn]).toEqual(['i1', 3])
+    expect(s.project.clips).toHaveLength(3)
+  })
+  it('justo en un corte va entre los dos clips, sin cortar', () => {
+    const s = base()
+    exec(s, { op: 'insert_clip', asset: 'i1', at: 4 })
+    expect(s.project.clips.map(c => c.assetId)).toEqual(['a1', 'i1', 'a1'])
+  })
+})

@@ -22,9 +22,8 @@ export async function renderGuion(slug: string) {
   let ps: Parrafo[] = g.parrafos
   let ultimo: [number, number] | null = null   // última palabra tocada (para quitar varias con Mayús)
   let timer = 0
-  let tocado = false     // si cambia el guion después de haber pedido una propuesta, esa propuesta ya no sirve
 
-  const guardar = () => { tocado = true; clearTimeout(timer); timer = window.setTimeout(() => { void api.guardarGuion(slug, ps).catch(() => {}) }, 500) }
+  const guardar = () => { clearTimeout(timer); timer = window.setTimeout(() => { void api.guardarGuion(slug, ps).catch(() => {}) }, 500) }
   const quitadas = () => ps.reduce((s, p) => s + p.words.filter(w => w.del).length, 0)
   const total = () => ps.reduce((s, p) => s + p.words.length, 0)
 
@@ -46,7 +45,7 @@ export async function renderGuion(slug: string) {
       <div id="fases"></div>
       <p class="dim small">Cada sección es un tramo del video. Arrastra el asa <b>⠿</b> para subirla o bajarla; toca una palabra para quitarla o <b>arrastra sobre varias</b> para quitarlas juntas. Las <span class="gw mul del">muletillas</span> ya vienen quitadas: tócalas si quieres dejarlas. Todos los cortes llevan 30 ms de colchón para no comer palabras.</p>
       <div id="gl">${ps.map(bloque).join('')}</div>
-      <div class="gbar"><span class="dim small" id="gstat"></span><span class="grow"></span><button class="primary big" id="siguiente">Siguiente paso ${ico('arrow-right')}</button></div>
+      <div class="gbar"><span class="dim small" id="gstat"></span><span class="grow"></span><button class="primary big" id="siguiente" title="Claude arma el video con tu guion: voz, color y movimiento. Las tomas de apoyo y los subtítulos los añades después en el editor.">Editar mi video ${ico('arrow-right')}</button></div>
     </div>`
     estado(); enlazar()
   }
@@ -124,10 +123,9 @@ export async function renderGuion(slug: string) {
       btn.disabled = true; btn.textContent = 'Un momento…'
       try {
         clearTimeout(timer); await api.guardarGuion(slug, ps)
-        const f = await api.fase(slug)
-        if (!f.hayPropuesta || tocado) await api.pedirPropuesta(slug)     // propuesta nueva solo si no hay o si cambiaste el guion
-        go(`#/p/${slug}/propuesta`)
-      } catch (err) { btn.disabled = false; btn.innerHTML = `Siguiente paso ${ico('arrow-right')}`; alert((err as Error).message) }
+        await api.editar(slug)          // arma el video con el guion y Claude hace voz, color y movimiento (las tomas de apoyo y los subtítulos van luego en el editor)
+        go(`#/p/${slug}/editando`)
+      } catch (err) { btn.disabled = false; btn.innerHTML = `Editar mi video ${ico('arrow-right')}`; alert((err as Error).message) }
     }
     document.getElementById('siguiente')!.onclick = () => { void avanzar() }
     void renderFases(document.getElementById('fases')!, slug, 2, avanzar)

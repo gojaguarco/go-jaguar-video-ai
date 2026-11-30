@@ -1,4 +1,4 @@
-import { MIN_DUR, clipDur, compactTracks, duration, freeTrack, layout, overlayDur } from './timeline'
+import { MIN_DUR, clipDur, compactTracks, duration, freeTrack, layout, mainDuration, overlayDur } from './timeline'
 import { LIMITS, TRANSITION_DEFAULTS, ZOOM_DEFAULTS } from './fx'
 import type { Store } from './store'
 import {
@@ -19,6 +19,8 @@ export type LayerPatch = { transform?: Partial<Transform>; [k: string]: unknown 
 export type Cmd =
   | { op: 'import_asset'; asset: AssetInfo }
   | { op: 'add_clip'; asset: string; src_in?: number; src_out?: number }
+  /** Mete un clip en la pista principal en el segundo `at`: si cae a mitad de un clip lo corta ahí; en 0 (o después del final) va al final. Una imagen dura 3 s. */
+  | { op: 'insert_clip'; asset: string; at: number; src_in?: number; src_out?: number }
   | { op: 'add_overlay'; asset: string; start: number; track?: number; src_in?: number; src_out?: number; x?: number; y?: number; scale?: number; volume?: number; blend?: 'screen' }
   | { op: 'clip_to_overlay'; clip: string; start: number; track?: number }
   | { op: 'update_overlay'; id: string; patch: OverlayPatch }
@@ -131,6 +133,33 @@ function apply(store: Store, p: Project, cmd: Cmd): string {
       const c: Clip = { id: store.newId('c'), assetId: a.id, srcIn, srcOut, speed: 1, volume: 1 }
       p.clips.push(c)
       return `${c.id} añadido (${a.name} ${f2(srcIn)}–${f2(srcOut)})`
+    }
+    case 'insert_clip': {
+      const a = p.assets.find(x => x.id === cmd.asset)
+      if (!a) return 'asset no encontrado'
+      if (a.kind === 'audio') return 'el audio no va en la pista principal'
+      const srcIn = clamp(cmd.src_in ?? 0, 0, a.duration)
+      const srcOut = clamp(cmd.src_out ?? (a.kind === 'image' ? srcIn + 3 : a.duration), srcIn, a.duration)
+      if (srcOut - srcIn < MIN_DUR) return 'tramo demasiado corto'
+      const c: Clip = { id: store.newId('c'), assetId: a.id, srcIn, srcOut, speed: 1, volume: 1 }
+      let idx = p.clips.length
+      if (cmd.at > 1e-3 && cmd.at < mainDuration(p) - 1e-3) {
+        const hit = layout(p).find(x => cmd.at >= x.start - 1e-3 && cmd.at < x.end)
+        if (hit) {
+          const i = p.clips.indexOf(hit.clip)
+          if (cmd.at - hit.start < MIN_DUR) idx = i                    // justo al inicio de un clip: va antes de él
+          else if (hit.end - cmd.at < MIN_DUR) idx = i + 1             // justo al final: va después
+          else {                                                       // a mitad: se corta el clip y el nuevo entra en medio
+            const srcAt = hit.clip.srcIn + (cmd.at - hit.start) * hit.clip.speed
+            const right: Clip = { ...hit.clip, id: store.newId('c'), srcIn: srcAt }
+            delete right.zoom; delete right.transition
+            hit.clip.srcOut = srcAt
+            p.clips.splice(i + 1, 0, right); idx = i + 1
+          }
+        }
+      }
+      p.clips.splice(idx, 0, c)
+      return `${c.id} metido en la posición ${idx} (${a.name} ${f2(srcIn)}–${f2(srcOut)})`
     }
     case 'add_overlay': {
       const a = p.assets.find(x => x.id === cmd.asset)

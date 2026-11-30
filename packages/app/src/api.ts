@@ -4,14 +4,16 @@ export interface Miniatura { poster: string | null; video: string | null; audio:
 export type Etapa = 'creacion' | 'editando' | 'editor'
 export interface PasoEdicion { id: string; label: string; estado: 'pendiente' | 'en_curso' | 'hecho' | 'omitido'; detalle?: string }
 export type Rol = 'principal' | 'apoyo' | 'camara'
+/** 'hablado' = hablas a cámara (de ahí sale el guion) · 'voz' = voz en off · 'libre' = editor en blanco. */
+export type TipoVideo = 'hablado' | 'voz' | 'libre'
 export type Tipo = 'video' | 'audio' | 'imagen'
 export interface Ritmo { bpm: number; bpmAlt: number | null; confianza: number; duracion: number }
-export interface ProyectoResumen { slug: string; name: string; createdAt: string; ultimaEdicion: string; procesado: boolean; tieneEditor: boolean; guionPendiente?: boolean; material: number; referencias: number; duracion: number; preview: (Miniatura & { tipo: 'edicion' | 'material' }) | null }
+export interface ProyectoResumen { slug: string; name: string; tipoVideo?: TipoVideo; createdAt: string; ultimaEdicion: string; procesado: boolean; tieneEditor: boolean; guionPendiente?: boolean; material: number; referencias: number; duracion: number; preview: (Miniatura & { tipo: 'edicion' | 'material' }) | null }
 export type Modo = 'enlace' | 'copia'
 export interface Referencia { id: string; nombre: string; size: number; agregada: string; modo: Modo; existe: boolean; ruta: string; perfilDeEstilo: boolean; preview: Miniatura; usos: number; ultimoUso: string | null; puntaje: number; nueva: boolean }
 export interface ArchivoInfo { name: string; size: number; lastModified: number }
 export interface ProyectoInfo {
-  name: string; slug: string; createdAt: string; idioma: string; referencias: string[]; procesado?: string
+  name: string; slug: string; createdAt: string; idioma: string; referencias: string[]; procesado?: string; tipoVideo?: TipoVideo; marca?: string
   material: { id: string; rol: Rol; analizado?: boolean; tipo: Tipo; ritmo: Ritmo | null; name: string; modo: Modo; existe: boolean; ruta: string; size: number; preview: Miniatura }[]; tieneEditor: boolean; guionPendiente?: boolean; etapa?: Etapa; notas?: string
 }
 export interface Palabra { i: number; t0: number; t1: number; w: string; del?: boolean; mul?: boolean }
@@ -22,8 +24,15 @@ export interface Zona { id: string; f: string; t0: number; t1: number; texto: st
 export interface Propuesta { estado: string; zonas: Zona[] }
 export interface ApoyoInfo { stem: string; nombre: string; descripcion: string | null; hoja?: string | null; frames: { t: number; url: string }[] }
 export interface Paso { id: string; label: string; state: 'pending' | 'running' | 'done' | 'error' | 'skipped'; detail?: string; pct?: number }
-export interface Solicitud { id: string; slug: string; tipo: 'propuesta' | 'edicion' | 'aprendizaje'; estado: 'pendiente' | 'en_curso' | 'hecho' | 'error' | 'cancelado'; creado: string; nota?: string }
-export interface Trabajo { id: string; status: 'running' | 'done' | 'error' | 'cancelado'; steps: Paso[]; error?: string }
+export interface Solicitud { id: string; slug: string; tipo: 'propuesta' | 'edicion' | 'aprendizaje' | 'apoyo' | 'marca'; estado: 'pendiente' | 'en_curso' | 'hecho' | 'error' | 'cancelado'; creado: string; nota?: string }
+export interface Trabajo { id: string; status: 'running' | 'done' | 'error' | 'cancelado'; steps: Paso[]; error?: string; resultado?: unknown }
+export interface PalabraT { w: string; t0: number; t1: number }
+/** MARCA DE ESTILOS: cómo editar para una marca. Cada aspecto tiene su .md (lo escribe Claude) y los subtítulos, valores exactos que se aplican por código. */
+export type Aspecto = 'subtitulos' | 'animaciones' | 'transiciones' | 'sonido' | 'edicion'
+export const ASPECTOS: { id: Aspecto; nombre: string }[] = [{ id: 'subtitulos', nombre: 'Subtítulos' }, { id: 'animaciones', nombre: 'Animaciones' }, { id: 'transiciones', nombre: 'Transiciones' }, { id: 'sonido', nombre: 'Efectos de sonido' }, { id: 'edicion', nombre: 'Estilo de edición' }]
+export interface EstiloSub { fuente?: string; peso?: number; color?: string; activo?: string; contorno?: string; tamano?: number; altura?: number; maxPalabras?: number; mayusculas?: boolean; animacion?: 'karaoke' | 'simple' }
+export interface FuenteMarca { id: string; tipo: 'video' | 'texto'; nombre?: string; texto?: string; aspectos: Aspecto[]; creada: string; estado: 'aprendiendo' | 'aprendida' | 'error' }
+export interface Marca { id: string; nombre: string; creada: string; subtitulos: EstiloSub | null; aspectos: Record<Aspecto, { definido: boolean; fuentes: number }>; fuentes: FuenteMarca[]; md?: Record<Aspecto, string | null> }
 
 async function j<T>(r: Response): Promise<T> {
   const body = await r.json().catch(() => ({}))
@@ -35,7 +44,13 @@ const post = (url: string, data?: unknown, method = 'POST') =>
 
 export const api = {
   estado: () => fetch('/api/estado').then(j<{ biblioteca: string; herramientas: Herramientas; proyectos: ProyectoResumen[]; referencias: Referencia[] }>),
-  crearProyecto: (name: string) => post('/api/proyectos', { name }).then(j<{ slug: string; name: string }>),
+  crearProyecto: (name: string, tipo: TipoVideo, marca?: string) => post('/api/proyectos', { name, tipo, marca }).then(j<{ slug: string; name: string; tipoVideo: TipoVideo }>),
+  /** Voz en off: prepara voz y tomas, pasa la voz a texto con tiempos exactos y deja el pedido de edición a Claude. */
+  vozEnOff: (slug: string) => post(`/api/proyectos/${slug}/voz-en-off`).then(j<{ jobId: string }>),
+  /** Subtítulos automáticos: trabajo que devuelve en `resultado` las palabras con tiempo exacto de cada archivo (por id). */
+  palabras: (slug: string, assets: string[]) => post(`/api/proyectos/${slug}/palabras`, { assets }).then(j<{ jobId: string }>),
+  tomasApoyoElegir: (slug: string) => post(`/api/proyectos/${slug}/tomas-apoyo/elegir`).then(j<{ assets: import('@gojaguar/core').AssetInfo[]; omitidos: string[]; tomas: string[]; cancelado?: boolean }>),
+  tomasApoyoPedido: (slug: string, tomas: string[]) => post(`/api/proyectos/${slug}/tomas-apoyo/pedido`, { tomas }).then(j<Solicitud>),
   proyecto: (slug: string) => fetch(`/api/proyectos/${slug}`).then(j<ProyectoInfo>),
   /** modo 'recorte' (opción 1: solo recorta) o 'completa' (opción 2: prepara el material y pide la edición completa en un solo paso). */
   procesar: (slug: string) => post(`/api/proyectos/${slug}/procesar`).then(j<{ jobId?: string; solicitud?: Solicitud }>),
@@ -64,6 +79,14 @@ export const api = {
   elegirReferencias: (slug: string) => post(`/api/referencias/elegir?proyecto=${slug}`).then(j<{ agregados: string[]; cancelado: boolean }>),
   enlazarReferencias: (archivos: ArchivoInfo[], slug: string) => post(`/api/referencias/enlazar?proyecto=${slug}`, { archivos }).then(j<{ enlazados: string[]; noEncontrados: string[] }>),
   ubicarReferencia: (id: string) => post(`/api/referencias/${encodeURIComponent(id)}/ubicar`).then(j<{ ok: boolean }>),
+  marcas: () => fetch('/api/marcas').then(j<Marca[]>),
+  marca: (id: string) => fetch(`/api/marcas/${id}`).then(j<Marca>),
+  crearMarca: (nombre: string) => post('/api/marcas', { nombre }).then(j<Marca>),
+  borrarMarca: (id: string) => fetch(`/api/marcas/${id}`, { method: 'DELETE' }).then(j<{ ok: boolean }>),
+  elegirVideoMarca: (id: string) => post(`/api/marcas/${id}/elegir-video`).then(j<{ videos: { ruta: string; nombre: string }[] }>),
+  agregarFuente: (id: string, f: { tipo: 'video' | 'texto'; ruta?: string; texto?: string; aspectos: Aspecto[] }) => post(`/api/marcas/${id}/fuentes`, f).then(j<Marca>),
+  borrarFuente: (id: string, fid: string) => fetch(`/api/marcas/${id}/fuentes/${fid}`, { method: 'DELETE' }).then(j<Marca>),
+  marcaDelProyecto: (slug: string, marca: string | null) => post(`/api/proyectos/${slug}/marca`, { marca }, 'PUT').then(j<{ marca: string | null }>),
   borrarProyecto: (slug: string) => fetch(`/api/proyectos/${slug}`, { method: 'DELETE' }).then(j<{ ok: boolean }>),
   borrarMaterial: (slug: string, name: string) => fetch(`/api/proyectos/${slug}/material/${encodeURIComponent(name)}`, { method: 'DELETE' }).then(j<{ ok: boolean }>),
   borrarReferencia: (id: string) => fetch(`/api/referencias/${encodeURIComponent(id)}`, { method: 'DELETE' }).then(j<{ ok: boolean }>),

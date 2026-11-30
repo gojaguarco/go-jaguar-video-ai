@@ -1,5 +1,5 @@
 import {
-  CLIP_COLOR_DEFAULT, CLIP_TRANSFORM_DEFAULT, Store, describe, formatoDe, duration, exec, execBatch, layout, locate, parseProject, serialize, sincronizarPalabras,
+  CLIP_COLOR_DEFAULT, CLIP_TRANSFORM_DEFAULT, Store, agruparSubtitulos, describe, palabrasEnLinea, type PalabraT, formatoDe, duration, exec, execBatch, layout, locate, parseProject, serialize, sincronizarPalabras,
   TRANSITION_DEFAULTS, TRANSITION_KINDS, setAlComando, verificar, ZOOM_DEFAULTS, ZOOM_KINDS, type AssetInfo, type Cmd, type TransitionKind, type ZoomKind, type Project, type TextLayer,
 } from '@gojaguar/core'
 import { TRANSITION_INFO, ZOOM_INFO } from './fxinfo'
@@ -10,6 +10,10 @@ import { loadAsset, loadAudioFrom, loadImage } from './media'
 import { aLocal, geomOf, guias, hitAsa, hitOverlay, transformEfectivo, visibleOverlays } from './overlays'
 import { Player } from './player'
 import { Timeline } from './timeline'
+import { api, type Aspecto } from './api'
+import { confirmar } from './ui'
+import { abrirMarcas, elegirMarca } from './marcas'
+import { cargarFuentes } from './overlays'
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
 const tc = (t: number) => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`
@@ -269,6 +273,120 @@ export async function bootEditor(slug: string) {
   $('del').onclick = deleteSelected
   $('addsub').onclick = () => exec(store, { op: 'add_text', type: 'subtitle', start: player.playhead, end: player.playhead + 2.5, text: 'Nuevo subtítulo' })
   $('addgfx').onclick = () => exec(store, { op: 'add_text', type: 'graphic', start: player.playhead, end: player.playhead + 3, text: 'Nuevo gráfico' })
+
+  // --- DIVISORES: agrandar las pistas (arrastrar la barra de arriba de la línea de tiempo) y el panel de medios (borde izquierdo).
+  // El video se acomoda solo al espacio que queda. Se recuerdan en este navegador; doble clic vuelve al tamaño original.
+  {
+    const tlEl = $('tl'), toolsEl = $('tools')
+    const leer = (k: string) => { try { return Number(localStorage.getItem(k)) || 0 } catch { return 0 } }
+    const guardarTam = (k: string, v: number | null) => { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, String(Math.round(v))) } catch { /* sin almacenamiento */ } }
+    const ponerPistas = (h: number) => { h = Math.max(90, Math.min(h, innerHeight - 240)); tlEl.style.height = `${h}px`; tlEl.style.maxHeight = 'none'; return h }
+    const ponerPanel = (w: number) => { w = Math.max(240, Math.min(w, innerWidth * 0.6)); document.documentElement.style.setProperty('--insp-w', `${w}px`); return w }
+    if (leer('gj-pistas-h')) ponerPistas(leer('gj-pistas-h'))
+    if (leer('gj-panel-w')) ponerPanel(leer('gj-panel-w'))
+    const arrastrable = (el: HTMLElement, mover: (e: PointerEvent) => number, clave: string, reset: () => void) => {
+      el.addEventListener('pointerdown', e => {
+        e.preventDefault(); el.setPointerCapture(e.pointerId); el.classList.add('on'); document.body.classList.add('arrastrando')
+        let ultimo = 0
+        const mv = (ev: PointerEvent) => { ultimo = mover(ev); tl.dirty = true; player.dirty = true }
+        const fin = () => { el.removeEventListener('pointermove', mv); el.classList.remove('on'); document.body.classList.remove('arrastrando'); if (ultimo) guardarTam(clave, ultimo) }
+        el.addEventListener('pointermove', mv); el.addEventListener('pointerup', fin, { once: true }); el.addEventListener('pointercancel', fin, { once: true })
+      })
+      el.addEventListener('dblclick', () => { reset(); guardarTam(clave, null); tl.dirty = true; player.dirty = true })
+    }
+    arrastrable($('splitV'), e => ponerPistas(innerHeight - e.clientY - toolsEl.offsetHeight - 3), 'gj-pistas-h', () => { tlEl.style.height = ''; tlEl.style.maxHeight = '' })
+    arrastrable($('splitH'), e => ponerPanel(innerWidth - e.clientX - 3), 'gj-panel-w', () => document.documentElement.style.removeProperty('--insp-w'))
+  }
+
+  // --- MENÚ (hamburguesa junto al logo): funciones aparte para cuando ya te gusta lo que ves ------------------
+  const espera = (ms: number) => new Promise(r => setTimeout(r, ms))
+  const menu = $('menu'), menuBtn = $('menubtn')
+  // La marca se elige en CADA función (en un video se pueden mezclar: una para subtítulos, otra para animaciones…).
+  // `preseleccion` = la última marca que usaste en este video: sale marcada de entrada en todas las funciones.
+  let preseleccion: string | null = null, ocupado = ''
+  void api.proyecto(slug).then(i => { preseleccion = i.marca ?? null }).catch(() => {})
+  /** Pregunta con qué marca generar y recuerda la elección como preselección del video. */
+  const conMarca = async (titulo: string, aspecto: Aspecto, nota: string) => {
+    const e = await elegirMarca(titulo, aspecto, preseleccion, nota)
+    if (e && e.marca !== preseleccion) { preseleccion = e.marca; void api.marcaDelProyecto(slug, preseleccion).catch(() => {}) }
+    return e
+  }
+  const abrirMenu = (v: boolean) => { if (v) { const r = menuBtn.getBoundingClientRect(); menu.style.top = `${r.bottom + 6}px`; menu.style.left = `${Math.max(8, r.left)}px` } menu.hidden = !v; menuBtn.setAttribute('aria-expanded', String(v)); menuBtn.classList.toggle('on', v) }
+  menuBtn.onclick = e => { e.stopPropagation(); abrirMenu(menu.hidden !== false) }
+  document.addEventListener('pointerdown', e => { if (!menu.hidden && !menu.contains(e.target as Node) && e.target !== menuBtn) abrirMenu(false) })
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !menu.hidden) abrirMenu(false) })
+  /** Mientras corre una función se muestra en la cabecera (no se borra sola) y no se puede lanzar otra igual. */
+  const progreso = (msg: string) => { clearTimeout(noteTimer); noteEl.textContent = msg }
+
+  /** GENERAR SUBTÍTULOS (código, sin Claude): Whisper da el texto y la alineación por audio el segundo exacto de cada palabra;
+   *  se arman líneas karaoke cortas con el estilo de la MARCA elegida (fuente, colores, tamaño, altura, palabras por línea). */
+  $('m-subs').onclick = async () => {
+    abrirMenu(false)
+    if (ocupado) { notify(`Espera: ${ocupado}`); return }
+    const p = store.project
+    const conVoz = new Set([...layout(p).filter(x => x.clip.volume > 0).map(x => x.clip.assetId), ...(p.overlays ?? []).filter(o => o.volume > 0).map(o => o.assetId)])
+    const ids = [...conVoz].filter(id => p.assets.some(a => a.id === id && a.kind !== 'image'))
+    if (!ids.length) { notify('No hay voz en la línea de tiempo para sacar subtítulos'); return }
+    const previos = p.layers.filter(l => l.type === 'subtitle' && (l as TextLayer).props?.auto === '1')
+    const eleccion = await conMarca('Generar subtítulos', 'subtitulos', previos.length ? `Ya hay ${previos.length} subtítulos generados: se reemplazan (los que pusiste a mano se quedan).` : 'Sincronizados palabra por palabra con tu voz. Luego los corriges en la pestaña Subtítulos.')
+    if (!eleccion) return
+    const marca = eleccion.marca
+    ocupado = 'generando subtítulos'
+    try {
+      const mk = marca ? await api.marca(marca) : null, est = mk?.subtitulos ?? {}
+      await guardar()            // el servidor lee los archivos de la edición guardada (por si acabas de importar la voz)
+      const { jobId } = await api.palabras(slug, ids)
+      let j = await api.trabajo(jobId)
+      while (j.status === 'running') { const cur = j.steps.find(x => x.state === 'running'); progreso(`Subtítulos: ${(cur?.label ?? 'preparando').toLowerCase()}…`); await espera(800); j = await api.trabajo(jobId) }
+      if (j.status !== 'done') throw new Error(j.error ?? 'No se pudieron hacer los subtítulos')
+      const lineas = agruparSubtitulos(palabrasEnLinea(store.project, j.resultado as Record<string, PalabraT[]>), { maxPalabras: est.maxPalabras, maxLetras: est.maxPalabras && est.maxPalabras > 4 ? est.maxPalabras * 7 : undefined })      // frases largas: caben en 2 renglones
+      if (!lineas.length) throw new Error('No encontré palabras en la voz')
+      const props: Record<string, string> = { auto: '1' }
+      if (marca) props.marca = marca          // qué marca se usó en ESTOS subtítulos: Claude anota ahí lo que el usuario cambie
+      if (est.fuente) props.fuente = est.fuente
+      if (est.peso) props.peso = String(est.peso)
+      if (est.activo) props.activo = est.activo
+      if (est.contorno) props.contorno = est.contorno
+      if (est.tamano) props.tamano = String(est.tamano)
+      if (est.altura) props.altura = String(est.altura)
+      if (est.mayusculas) props.mayus = '1'
+      if (est.animacion === 'simple') props.anim = 'simple'
+      execBatch(store, [
+        ...previos.map(l => ({ op: 'delete_layer', id: l.id }) as Cmd),
+        ...lineas.map(l => ({ op: 'add_layer', layer: { type: 'subtitle', start: l.start, end: l.end, text: l.text, size: 58, color: est.color ?? '#ffffff', template: 'karaoke', props: { ...props, palabras: JSON.stringify(l.palabras) } } }) as Cmd),      // sin transform: la plantilla karaoke va a su altura y dentro del margen
+      ])
+      store.select(null)
+      await cargarFuentes(store.project); player.dirty = true
+      notify(`${lineas.length} subtítulos listos${mk ? ` con el estilo de ${mk.nombre}` : ''}. Corrígelos en la pestaña Subtítulos.`)
+    } catch (e) { notify((e as Error).message) }
+    ocupado = ''
+  }
+  /** TOMAS DE APOYO: eliges archivos (se enlazan y se preparan) y Claude las ubica según lo que se dice. */
+  $('m-apoyo').onclick = async () => {
+    abrirMenu(false)
+    if (ocupado) { notify(`Espera: ${ocupado}`); return }
+    ocupado = 'ubicando tomas de apoyo'; progreso('Elige tus tomas en la ventana que se abrió…')
+    try {
+      const r = await api.tomasApoyoElegir(slug)
+      if (r.cancelado) { notify('Sin tomas nuevas'); return }
+      if (r.assets.length) { execBatch(store, r.assets.map(a => ({ op: 'import_asset', asset: a }) as Cmd)); await loadMedia() }
+      if (r.omitidos.length) notify(`No se pudieron usar: ${r.omitidos.join(', ')}`)
+      if (!r.tomas.length) return
+      await guardar()            // Claude trabaja sobre lo guardado
+      const sol = await api.tomasApoyoPedido(slug, r.tomas)
+      progreso('Claude está ubicando tus tomas de apoyo…')
+      for (let k = 0; ; k++) {
+        const x = (await api.solicitudes(slug)).find(y => y.id === sol.id)
+        if (!x || ['hecho', 'error', 'cancelado'].includes(x.estado)) { notify(x?.estado === 'hecho' ? 'Claude ubicó tus tomas de apoyo' : `Claude no pudo ubicar las tomas${x?.nota ? ': ' + x.nota : ''}`); break }
+        if (x.estado === 'pendiente' && k === 10) progreso('Esperando a Claude: ¿está abierta la sesión de Claude Code con "npm run vigilar"?')
+        await espera(3000)
+      }
+    } catch (e) { notify((e as Error).message) }
+    finally { ocupado = '' }
+  }
+  $('m-marcas').onclick = () => { abrirMenu(false); void abrirMarcas({ inicial: preseleccion }) }
+  void cargarFuentes(store.project).then(() => { player.dirty = true })
+
   $('zin').onclick = () => tl.zoom(1.4)
   $('zout').onclick = () => tl.zoom(1 / 1.4)
   $('zfit').onclick = () => tl.fit()
@@ -822,7 +940,18 @@ export async function bootEditor(slug: string) {
     if (th.length < Math.ceil(a.duration) && tries < 24) setTimeout(() => drawCard(cv, a, tries + 1), 600)
   }
   const mmss = (t: number) => { const n = Math.round(t); return `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}` }
-  function addAt(a: AssetInfo) { exec(store, { op: 'add_overlay', asset: a.id, start: player.playhead }); const o = store.project.overlays?.at(-1); if (o) store.select({ type: 'overlay', id: o.id }) }
+  /** Botón + de Medios: agrega en el cabezal. Video e imagen (3 s) van a la pista PRINCIPAL (si el cabezal cae a mitad de un clip, lo corta ahí);
+   *  el audio va a la pista de audio 1. Con el cabezal en 0, se agrega al final de todo. */
+  function addAt(a: AssetInfo) {
+    const t = player.playhead
+    if (a.kind === 'audio') {
+      const finA1 = Math.max(0, ...(store.project.overlays ?? []).filter(o => o.kind === 'audio' && o.track === 1).map(o => o.start + (o.srcOut - o.srcIn) / o.speed))
+      exec(store, { op: 'add_overlay', asset: a.id, start: t > 1e-3 ? t : finA1, track: 1 })
+    } else exec(store, { op: 'insert_clip', asset: a.id, at: t })
+    store.select(null)            // Medios sigue abierto para seguir agregando
+    player.dirty = true; tl.dirty = true
+  }
+  let poolSel: string | null = null     // tarjeta de Medios seleccionada: solo esa se puede arrastrar
   function poolList() {
     const list = insp.querySelector<HTMLElement>('.pool-list'); if (!list) return
     list.innerHTML = ''
@@ -834,10 +963,11 @@ export async function bootEditor(slug: string) {
       const foto = a.kind === 'image'
       if (foto && !grid) { grid = document.createElement('div'); grid.className = 'pool-grid'; list.append(grid) }      // las fotos van en cuadrícula de vistas cuadradas
       const box = document.createElement('div'); box.className = foto ? 'pool-item sq' : 'pool-item'
-      const card = document.createElement('div'); card.className = foto ? 'pcard sq' : 'pcard'; card.draggable = true
+      const card = document.createElement('div'); card.className = `${foto ? 'pcard sq' : 'pcard'}${poolSel === a.id ? ' sel' : ''}`; card.draggable = poolSel === a.id
       const cv = document.createElement('canvas'); cv.width = foto ? 256 : 640; cv.height = foto ? 256 : 112; card.append(cv)
-      card.insertAdjacentHTML('beforeend', `${u.has(a.id) ? '<span class="pbadge">Agregado</span>' : ''}<span class="pdur">${a.kind === 'image' ? 'Foto' : mmss(a.duration)}</span><button class="padd" title="Agregar en el cabezal">+</button>`)
+      card.insertAdjacentHTML('beforeend', `${u.has(a.id) ? '<span class="pbadge">Agregado</span>' : ''}<span class="pdur">${a.kind === 'image' ? 'Foto' : mmss(a.duration)}</span><button class="padd" title="${a.kind === 'audio' ? 'Agregar en la pista de audio, en el cabezal' : 'Agregar en la pista principal, en el cabezal'} (con el cabezal en 0: al final)">+</button>`)
       card.querySelector<HTMLElement>('.padd')!.onclick = e => { e.stopPropagation(); addAt(a) }
+      card.onclick = () => { poolSel = poolSel === a.id ? null : a.id; poolSig = ''; updatePool() }      // clic: seleccionar (y así se puede arrastrar)
       card.ondragstart = ev => { ev.dataTransfer!.setData('text/gojaguar-asset', a.id); ev.dataTransfer!.effectAllowed = 'copy'; tl.showDropLane(a.kind === 'audio' ? 'audio' : 'video') }
       card.ondragend = () => tl.showDropLane(null)
       box.append(card); box.insertAdjacentHTML('beforeend', `<div class="pname" title="${a.name.replace(/["<&]/g, '')}">${a.name.replace(/[<&]/g, '')}</div>`)
@@ -848,7 +978,8 @@ export async function bootEditor(slug: string) {
   function updatePool() { const sig = poolSignature(); if (sig !== poolSig && insp.querySelector('.pool')) { poolSig = sig; poolList() } }
   // --- pestañas del panel: Medios | Referencias ---
   let panelTab: 'medios' | 'referencias' = 'medios', refSeq = 0
-  const tabsHtml = () => `<div class="pool-tabs"><button class="ptab ${panelTab === 'medios' ? 'on' : ''}" data-t="medios">Medios</button><button class="ptab ${panelTab === 'referencias' ? 'on' : ''}" data-t="referencias">Referencias</button></div>`
+  const MOSTRAR_REFERENCIAS = false     // las referencias volverán con las "marcas de referencia"; hoy no se usan
+  const tabsHtml = () => `<div class="pool-tabs"><button class="ptab ${panelTab === 'medios' ? 'on' : ''}" data-t="medios">Medios</button>${MOSTRAR_REFERENCIAS ? `<button class="ptab ${panelTab === 'referencias' ? 'on' : ''}" data-t="referencias">Referencias</button>` : ''}</div>`
   const wireTabs = () => insp.querySelectorAll<HTMLButtonElement>('.ptab').forEach(b => { b.onclick = () => { panelTab = b.dataset.t as typeof panelTab; buildPool() } })
 
   /** Referencias: se importan, se seleccionan (quedan registradas para Claude) y se ordenan por lo nuevas y lo usadas que son. */

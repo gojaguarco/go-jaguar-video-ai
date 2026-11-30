@@ -19,7 +19,32 @@ export function getImg(url?: string): HTMLImageElement | null {
   return im.complete && im.naturalWidth ? im : null
 }
 /** Espera a que carguen las imágenes de todos los rótulos (lo usa el render de la exportación). */
+/** Estilo del karaoke guardado en la capa (sale de la MARCA DE ESTILOS al generar subtítulos): fuente, colores, tamaño, altura, mayúsculas. */
+const estiloKaraoke = (o: TextLayer) => {
+  const pr = o.props ?? {}
+  const fuente = pr.fuente && /^[\w \-]+$/.test(pr.fuente) ? pr.fuente : null
+  const size = W * 0.092 * (Number(pr.tamano) || 1), peso = Number(pr.peso) || 800
+  return {
+    size, peso, altura: Number(pr.altura) || 0.8, mayus: pr.mayus === '1', simple: pr.anim === 'simple',
+    color: o.color && o.color !== '#ffffff' ? o.color : '#fff', activo: pr.activo || NARANJA, contorno: pr.contorno || 'rgba(14,6,36,.92)',
+    font: fuente ? `${peso} ${size}px "${fuente}", Figtree, system-ui, sans-serif` : FONT_BRAND(size, peso),
+  }
+}
+const fuentesPedidas = new Set<string>()
+/** Carga las fuentes de Google que usan los subtítulos de una marca (editor y exportación usan la misma). */
+export async function cargarFuentes(p: Project) {
+  const fams = [...new Set(p.layers.map(l => (l as TextLayer).props?.fuente).filter((f): f is string => !!f && /^[\w \-]+$/.test(f) && f !== 'Figtree'))]
+  for (const f of fams) if (!fuentesPedidas.has(f)) {
+    fuentesPedidas.add(f)
+    const l = document.createElement('link'); l.rel = 'stylesheet'
+    l.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(f).replace(/%20/g, '+')}:wght@400;500;600;700;800;900&display=swap`
+    document.head.append(l); await new Promise(r => { l.onload = l.onerror = r })
+  }
+  await Promise.all(fams.flatMap(f => ['400', '700', '800', '900'].map(w => document.fonts.load(`${w} 40px "${f}"`).catch(() => []))))
+}
+
 export async function preloadOverlayImages(p: Project) {
+  await cargarFuentes(p)
   const urls = p.layers.flatMap(l => (l.type === 'graphic' ? [l.props?.marca, l.props?.src].filter((u): u is string => !!u) : []))
   await Promise.all(urls.map(u => new Promise<void>(res => { const im = new Image(); im.onload = im.onerror = () => res(); im.src = '/' + u; imgCache.set(u, im) })))
 }
@@ -33,16 +58,16 @@ const FONT_BRAND = (px: number, w = 900) => `${w} ${px}px Figtree, "Segoe UI", s
 function karaokeMedidas(ctx: CanvasRenderingContext2D, o: TextLayer) {
   let palabras: [string, number, number][] = []
   try { palabras = JSON.parse(o.props?.palabras ?? '[]') } catch { /* sin palabras */ }
-  const size = W * 0.092
-  ctx.save(); ctx.font = FONT_BRAND(size, 800); ctx.letterSpacing = `${size * 0.01}px`
-  const space = ctx.measureText(' ').width + size * 0.24, ws = palabras.map(p => ctx.measureText(p[0]).width)
+  const e = estiloKaraoke(o), size = e.size
+  ctx.save(); ctx.font = e.font; ctx.letterSpacing = `${size * 0.01}px`
+  const space = ctx.measureText(' ').width + size * 0.24, ws = palabras.map(p => ctx.measureText(e.mayus ? p[0].toUpperCase() : p[0]).width)
   ctx.restore()
   const total = ws.reduce((a, b) => a + b, 0) + space * Math.max(0, palabras.length - 1)
   const mitad = Math.ceil(palabras.length / 2)
   const lw = (idx: number[]) => idx.reduce((a, i) => a + ws[i], 0) + space * Math.max(0, idx.length - 1)
   const todas = palabras.map((_, i) => i)
   const lineas = total > W * 0.88 ? [todas.slice(0, mitad), todas.slice(mitad)] : [todas]
-  return { size, lh: size * 1.18, n: lineas.length, w: Math.max(...lineas.map(lw), size) }
+  return { size, lh: size * 1.18, n: lineas.length, w: Math.max(...lineas.map(lw), size), altura: e.altura }
 }
 
 /** Caja final (sin animación ni transformación del usuario) de un overlay, en el lienzo; sirve para dibujar y para hacer hit-test. */
@@ -59,7 +84,7 @@ export function boundsOf(ctx: CanvasRenderingContext2D, o: TextLayer): Rect {
   }
   if (o.type === 'subtitle' && o.template === 'karaoke') {
     const m = karaokeMedidas(ctx, o), w = m.w + m.size * 0.4, h = m.n * m.lh
-    return { x: W / 2 - w / 2, y: H * 0.8 - h / 2, w, h }
+    return { x: W / 2 - w / 2, y: H * m.altura - h / 2, w, h }
   }
   ctx.save()
   ctx.font = FONT(o)
@@ -322,25 +347,26 @@ function drawKaraoke(ctx: CanvasRenderingContext2D, o: TextLayer, t: number) {
   let palabras: [string, number, number][] = []
   try { palabras = JSON.parse(o.props?.palabras ?? '[]') } catch { return }
   if (!palabras.length) return
-  const size = W * 0.092, tt = t - o.start, ent = easeOut3(tt / 0.14)
+  const e = estiloKaraoke(o), size = e.size, tt = t - o.start, ent = easeOut3(tt / 0.14)
+  if (e.mayus) palabras = palabras.map(p => [p[0].toUpperCase(), p[1], p[2]])
   ctx.save()
-  ctx.font = FONT_BRAND(size, 800); ctx.textBaseline = 'middle'; ctx.letterSpacing = `${size * 0.01}px`
+  ctx.font = e.font; ctx.textBaseline = 'middle'; ctx.letterSpacing = `${size * 0.01}px`
   const space = ctx.measureText(' ').width + size * 0.24, ws = palabras.map(p => ctx.measureText(p[0]).width)   // + holgura: el borde grueso se comería el espacio
   // si no caben en una línea, se parten en dos
   const total = ws.reduce((a, b) => a + b, 0) + space * (palabras.length - 1)
   const lines: number[][] = total > W * 0.88 ? [palabras.map((_, i) => i).slice(0, Math.ceil(palabras.length / 2)), palabras.map((_, i) => i).slice(Math.ceil(palabras.length / 2))] : [palabras.map((_, i) => i)]
-  const lh = size * 1.18, y0 = H * 0.8 - ((lines.length - 1) * lh) / 2 + (1 - ent) * size * 0.35
+  const lh = size * 1.18, y0 = H * e.altura - ((lines.length - 1) * lh) / 2 + (1 - ent) * size * 0.35
   ctx.globalAlpha = ent
   lines.forEach((idxs, li) => {
     const lw = idxs.reduce((a, i) => a + ws[i], 0) + space * (idxs.length - 1)
     let x = W / 2 - lw / 2; const y = y0 + li * lh
     for (const i of idxs) {
-      const [w, a, b] = palabras[i], activa = t >= a && t < b, dicha = t >= b
+      const [w, a, b] = palabras[i], activa = !e.simple && t >= a && t < b, dicha = e.simple || t >= b
       const k = activa ? 1 + 0.12 * Math.sin(Math.PI * Math.min((t - a) / Math.max(b - a, 0.05), 1)) + 0.04 : 1
       ctx.save(); ctx.translate(x + ws[i] / 2, y); ctx.scale(k, k)
-      ctx.lineJoin = 'round'; ctx.lineWidth = size / 5; ctx.strokeStyle = 'rgba(14,6,36,.92)'; ctx.strokeText(w, -ws[i] / 2, 0)
-      if (activa) { ctx.shadowColor = NARANJA; ctx.shadowBlur = size * 0.5 }
-      ctx.fillStyle = activa ? NARANJA : '#fff'; ctx.globalAlpha = ent * (dicha || activa ? 1 : 0.55)
+      ctx.lineJoin = 'round'; ctx.lineWidth = size / 5; ctx.strokeStyle = e.contorno; ctx.strokeText(w, -ws[i] / 2, 0)
+      if (activa) { ctx.shadowColor = e.activo; ctx.shadowBlur = size * 0.5 }
+      ctx.fillStyle = activa ? e.activo : e.color; ctx.globalAlpha = ent * (dicha || activa ? 1 : 0.55)
       ctx.fillText(w, -ws[i] / 2, 0); ctx.restore()
       x += ws[i] + space
     }

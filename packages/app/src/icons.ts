@@ -1,6 +1,7 @@
 /** Íconos 2D tipo vector (trazo blanco que hereda el color del texto). Sin emojis. */
 const S = (d: string) => d   // solo para legibilidad
 const P = {
+  menu: '<path d="M4 7h16M4 12h16M4 17h16"/>',
   trash: S('<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/><path d="M10 11v6M14 11v6"/>'),
   play: '<path d="M7 4.5l12 7.5-12 7.5z" fill="currentColor" stroke="none"/>',
   pause: '<rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none"/>',

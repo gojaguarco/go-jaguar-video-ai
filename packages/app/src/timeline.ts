@@ -4,11 +4,12 @@ import { TRANSITION_INFO, ZOOM_INFO } from './fxinfo'
 import type { Player } from './player'
 import { MIN_DUR, clipDur, compactTracks, duration, exec, freeTrack, isTextLayer, layout, overlayDur, overlayEnd, trackCount, type OverlayClip, type Placed, type Store, type TextLayer } from '@gojaguar/core'
 
-const LEFT = 98, RULER_H = 26
+const LEFT = 98, RULER_H = 44     // la regla es alta a propósito: toda esa franja sirve para recorrer el video con el mouse (hover) y hacer clic para ir
 /** Botones de la cabecera de cada pista (centros en x): bloquear, ocultar y silenciar, como en CapCut. */
 const SLOT = { type: 14, lock: 38, eye: 60, mute: 82 }
 interface Row { y: number; h: number; label: string }
 /** Filas fijas; sus posiciones se recalculan en relayout() según cuántas pistas superpuestas haya. */
+const TXT_H = 26, TXT_GAP = 3     // alto de un carril de texto y separación entre carriles
 const ROWS: Record<'subtitle' | 'graphic' | 'video' | 'music', Row> = {
   subtitle: { y: 30, h: 26, label: 'Subtítulos' },
   graphic: { y: 60, h: 26, label: 'Gráficos' },
@@ -146,15 +147,36 @@ export class Timeline {
     return 'default'
   }
 
+  /** Carril de cada texto dentro de su fila: si dos subtítulos (o gráficos) coinciden en el tiempo, el segundo baja a otro carril
+   *  (se abre otra pista sola, como los videos superpuestos) y nunca queda uno escondido detrás de otro. */
+  private textLane = new Map<string, number>()
+  private textLanes: Record<'subtitle' | 'graphic', number> = { subtitle: 1, graphic: 1 }
+  private asignarCarriles() {
+    this.textLane.clear()
+    for (const kind of ['subtitle', 'graphic'] as const) {
+      const fin: number[] = []
+      const ls = this.store.project.layers.filter(isTextLayer).filter(o => o.type === kind).sort((a, b) => a.start - b.start || a.end - b.end)
+      for (const o of ls) {
+        let i = fin.findIndex(e => e <= o.start + 1e-3)
+        if (i < 0) { i = fin.length; fin.push(0) }
+        fin[i] = o.end; this.textLane.set(o.id, i)
+      }
+      this.textLanes[kind] = Math.max(1, fin.length)
+    }
+  }
+  private laneRect(o: TextLayer) { const R = ROWS[o.type], k = this.textLane.get(o.id) ?? 0; return { y: R.y + k * (TXT_H + TXT_GAP), h: TXT_H } }
+
   /** Coloca las filas: textos, pistas de video superpuestas (la más alta arriba), video principal, música y pistas de audio. Solo se ven las pistas en uso. */
   private relayout() {
     const p = this.store.project
     const nv = trackCount(p, 'video') + (this.extra === 'video' ? 1 : 0), na = trackCount(p, 'audio') + (this.extra === 'audio' ? 1 : 0)
-    let y = 30
+    let y = RULER_H + 4
     // las filas de texto solo se ven si hay subtítulos / gráficos (como las pistas superpuestas: nada de filas vacías)
     const hasSub = p.layers.some(l => l.type === 'subtitle'), hasGfx = p.layers.some(l => l.type === 'graphic')
-    ROWS.subtitle.h = hasSub ? 26 : 0; ROWS.subtitle.y = y; if (hasSub) y += 30
-    ROWS.graphic.h = hasGfx ? 26 : 0; ROWS.graphic.y = y; if (hasGfx) y += 32
+    this.asignarCarriles()
+    const alto = (n: number) => n * TXT_H + (n - 1) * TXT_GAP
+    ROWS.subtitle.h = hasSub ? alto(this.textLanes.subtitle) : 0; ROWS.subtitle.y = y; if (hasSub) y += ROWS.subtitle.h + 4
+    ROWS.graphic.h = hasGfx ? alto(this.textLanes.graphic) : 0; ROWS.graphic.y = y; if (hasGfx) y += ROWS.graphic.h + 6
     this.vLanes = []
     for (let k = nv; k >= 1; k--) { this.vLanes[k - 1] = { y, h: 46, label: `Video ${k + 1}` }; y += 50 }
     ROWS.video.y = y; y += ROWS.video.h + 6
@@ -198,10 +220,11 @@ export class Timeline {
     }
     return null
   }
-  private hitOverlay(x: number, kind: 'subtitle' | 'graphic'): { o: TextLayer; zone: 'l' | 'r' | 'move' } | null {
+  private hitOverlay(x: number, y: number, kind: 'subtitle' | 'graphic'): { o: TextLayer; zone: 'l' | 'r' | 'move' } | null {
     const list = this.store.project.layers.filter(isTextLayer).filter(o => o.type === kind)
     for (let i = list.length - 1; i >= 0; i--) {
-      const o = list[i], x0 = this.t2x(o.start), x1 = this.t2x(o.end)
+      const o = list[i], x0 = this.t2x(o.start), x1 = this.t2x(o.end), L = this.laneRect(o)
+      if (y < L.y || y >= L.y + L.h + TXT_GAP) continue
       if (x >= x0 && x <= x1) return { o, zone: x - x0 < EDGE ? 'l' : x1 - x < EDGE ? 'r' : 'move' }
     }
     return null
@@ -373,7 +396,7 @@ export class Timeline {
     }
 
     if (row === 'subtitle' || row === 'graphic') {
-      const h = this.hitOverlay(x, row)
+      const h = this.hitOverlay(x, y, row)
       if (!h) { this.store.select(null); this.player.seek(t); this.drag = { k: 'seek' }; return }
       this.store.select({ type: 'layer', id: h.o.id })
       this.store.beginTx()
@@ -553,7 +576,7 @@ export class Timeline {
   private onDbl(e: MouseEvent) {
     const { x, y } = this.pos(e)
     const row = this.rowAt(y)
-    if ((row === 'subtitle' || row === 'graphic') && x >= LEFT && !this.hitOverlay(x, row)) {
+    if ((row === 'subtitle' || row === 'graphic') && x >= LEFT && !this.hitOverlay(x, y, row)) {
       const t = this.x2t(x)
       exec(this.store, { op: 'add_text', type: row, start: t, end: t + 2.5, text: row === 'subtitle' ? 'Nuevo subtítulo' : 'Nuevo gráfico' })
     }
@@ -586,7 +609,7 @@ export class Timeline {
       return h ? (h.zone === 'body' ? 'grab' : 'ew-resize') : 'default'
     }
     if (row === 'subtitle' || row === 'graphic') {
-      const h = this.hitOverlay(x, row)
+      const h = this.hitOverlay(x, y, row)
       return h ? (h.zone === 'move' ? 'grab' : 'ew-resize') : 'cell'
     }
     if (row === 'vlane' || row === 'alane') {
@@ -650,7 +673,7 @@ export class Timeline {
     // línea de hover (scrub)
     if (this.hoverX !== null && !this.drag && !this.player.playing) {
       c.strokeStyle = 'rgba(255,255,255,.55)'; c.lineWidth = 1
-      c.beginPath(); c.moveTo(this.hoverX + .5, RULER_H - 6); c.lineTo(this.hoverX + .5, this.height); c.stroke()
+      c.beginPath(); c.moveTo(this.hoverX + .5, 0); c.lineTo(this.hoverX + .5, this.height); c.stroke()
     }
 
     // playhead
@@ -731,7 +754,7 @@ export class Timeline {
       if (isMajor) {
         c.fillStyle = '#a39e92'
         const m = Math.floor(t / 60), s = t % 60
-        c.fillText(`${m}:${s.toFixed(major < 1 ? 1 : 0).padStart(major < 1 ? 4 : 2, '0')}`, x + 3, 3)
+        c.fillText(`${m}:${s.toFixed(major < 1 ? 1 : 0).padStart(major < 1 ? 4 : 2, '0')}`, x + 3, RULER_H - 23)
       }
     }
   }
@@ -953,7 +976,7 @@ export class Timeline {
   }
 
   private drawOverlay(o: TextLayer) {
-    const c = this.ctx, R = ROWS[o.type]
+    const c = this.ctx, R = this.laneRect(o)
     const x0 = this.t2x(o.start), x1 = this.t2x(o.end)
     if (x1 < LEFT || x0 > this.w) return
     const sel = this.store.selection?.type === 'layer' && this.store.selection.id === o.id

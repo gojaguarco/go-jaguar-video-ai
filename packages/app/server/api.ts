@@ -25,6 +25,7 @@ export const ROOT = path.resolve(process.env.GOJAGUAR_BIBLIOTECA ?? path.join(HE
 const PROJ = path.join(ROOT, 'proyectos')
 const SOL = path.join(ROOT, 'solicitudes')
 const REFS = path.join(ROOT, 'referencias')
+const MARCAS = path.join(ROOT, 'marcas')
 // Herramientas que deja `npm run instalar` (whisper-cli.exe en Windows) y Python del entorno propio, si existe.
 process.env.PATH = path.join(os.homedir(), '.gojaguar-bin') + path.delimiter + (process.env.PATH ?? '')
 const PY_ENTORNO = path.join(os.homedir(), '.gojaguar-py', process.platform === 'win32' ? 'Scripts' : 'bin', process.platform === 'win32' ? 'python.exe' : 'python')
@@ -216,14 +217,18 @@ async function ritmoDe(slug: string, f: Fuente) {
   return null
 }
 
-async function ensureLibrary() { await fsp.mkdir(PROJ, { recursive: true }); await fsp.mkdir(REFS, { recursive: true }); await fsp.mkdir(SOL, { recursive: true }) }
+async function ensureLibrary() { await fsp.mkdir(PROJ, { recursive: true }); await fsp.mkdir(REFS, { recursive: true }); await fsp.mkdir(SOL, { recursive: true }); await fsp.mkdir(MARCAS, { recursive: true }) }
 
 // --- pedidos a Claude: el botón deja un archivo; Claude (vigilando en el chat) lo recibe y lo ejecuta ----------
-export interface Solicitud { id: string; slug: string; tipo: 'propuesta' | 'edicion' | 'aprendizaje'; estado: 'pendiente' | 'en_curso' | 'hecho' | 'error' | 'cancelado'; creado: string; referencias: string[]; recomendacion?: string; nota?: string }
-async function crearSolicitud(slug: string, tipo: Solicitud['tipo'], referencias: string[], recomendacion?: string): Promise<Solicitud> {
+export interface Solicitud { id: string; slug: string; tipo: 'propuesta' | 'edicion' | 'aprendizaje' | 'apoyo' | 'marca'; estado: 'pendiente' | 'en_curso' | 'hecho' | 'error' | 'cancelado'; creado: string; referencias: string[]; recomendacion?: string; nota?: string; tipoVideo?: TipoVideo; tomas?: string[]; marca?: string; fuente?: string; aspectos?: string[] }
+async function crearSolicitud(slug: string, tipo: Solicitud['tipo'], referencias: string[], recomendacion?: string, extra: Partial<Solicitud> = {}): Promise<Solicitud> {
   const activa = (await solicitudesDe(slug)).find(x => x.tipo === tipo && (x.estado === 'pendiente' || x.estado === 'en_curso'))
-  if (activa) return activa
-  const sol: Solicitud = { id: `${Date.now()}-${slug}-${tipo}`, slug, tipo, estado: 'pendiente', creado: new Date().toISOString(), referencias, ...(recomendacion ? { recomendacion } : {}) }
+  if (activa && tipo === 'apoyo' && extra.tomas?.length) {     // tomas nuevas mientras Claude aún no termina: se suman al mismo pedido
+    const tomas = [...new Set([...(activa.tomas ?? []), ...extra.tomas])]; await writeJson(path.join(SOL, activa.id + '.json'), { ...activa, tomas }); return { ...activa, tomas }
+  }
+  if (activa && tipo !== 'marca') return activa       // cada referencia de una marca es su propio pedido
+  const meta = await loadMeta(slug)
+  const sol: Solicitud = { id: `${Date.now()}-${slug}-${tipo}`, slug, tipo, estado: 'pendiente', creado: new Date().toISOString(), referencias, ...(meta ? { tipoVideo: meta.tipoVideo ?? 'hablado' } : {}), ...(recomendacion ? { recomendacion } : {}), ...extra }
   await writeJson(path.join(SOL, sol.id + '.json'), sol)
   return sol
 }
@@ -234,8 +239,13 @@ async function solicitudesDe(slug: string) {
   return out.sort((a, b) => b.creado.localeCompare(a.creado))
 }
 
+/** Qué clase de video es: 'hablado' = la persona habla a cámara (de ahí sale el guion), 'voz' = voz en off sobre tomas o lo que Claude genere, 'libre' = editor en blanco. */
+type TipoVideo = 'hablado' | 'voz' | 'libre'
+const TIPOS_VIDEO: TipoVideo[] = ['hablado', 'voz', 'libre']
 interface ProjectMeta {
   name: string; slug: string; createdAt: string; idioma: string
+  tipoVideo?: TipoVideo     // ausente = 'hablado' (proyectos anteriores)
+  marca?: string            // PRESELECCIÓN: la última marca de estilos usada en este video (cada función elige la suya; ver props.marca de lo generado)
   referencias: string[]
   procesado?: string        // fecha ISO
   assets?: AssetInfo[]
@@ -324,11 +334,11 @@ async function listProjects() {
   for (const slug of await fsp.readdir(PROJ)) {
     if (!isSlug(slug)) continue
     const info = await projectInfo(slug); if (!info) continue
-    const { material, assets, name, createdAt, procesado, tieneEditor, referencias, vistaFinal, guionPendiente, etapa } = info
+    const { material, assets, name, createdAt, procesado, tieneEditor, referencias, vistaFinal, guionPendiente, etapa, tipoVideo } = info
     const preview = vistaFinal ? { ...vistaFinal, tipo: 'edicion' as const } : (material.find(m => m.tipo === 'video') ?? material[0]) ? { ...(material.find(m => m.tipo === 'video') ?? material[0]).preview, tipo: 'material' as const } : null
     const edit = path.join(projDir(slug), 'proyecto.gojaguar')
     const ultimaEdicion = (await exists(edit)) ? (await fsp.stat(edit)).mtime.toISOString() : createdAt
-    out.push({ slug, name, createdAt, ultimaEdicion, procesado: !!procesado, tieneEditor, guionPendiente, etapa, material: material.length, preview, referencias: referencias.length, duracion: (assets ?? []).reduce((s, a) => s + a.duration, 0) })
+    out.push({ slug, name, tipoVideo: tipoVideo ?? 'hablado', createdAt, ultimaEdicion, procesado: !!procesado, tieneEditor, guionPendiente, etapa, material: material.length, preview, referencias: referencias.length, duracion: (assets ?? []).reduce((s, a) => s + a.duration, 0) })
   }
   return out.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 }
@@ -495,13 +505,13 @@ async function locateFile(name: string, size: number, lastModified: number): Pro
 
 // --- trabajos (procesamiento en segundo plano) ---------------------------------------------------
 interface Step { id: string; label: string; state: 'pending' | 'running' | 'done' | 'error' | 'skipped'; detail?: string; pct?: number }
-interface Job { id: string; slug: string; status: 'running' | 'done' | 'error' | 'cancelado'; steps: Step[]; error?: string; cancelada?: boolean; solicitud?: string }
+interface Job { id: string; slug: string; status: 'running' | 'done' | 'error' | 'cancelado'; steps: Step[]; error?: string; cancelada?: boolean; solicitud?: string; resultado?: unknown }
 const jobs = new Map<string, Job>()
 
-function newJob(slug: string): Job {
+function newJob(slug: string, pasos?: { id: string; label: string }[]): Job {
   const job: Job = {
     id: `${slug}-${Date.now()}`, slug, status: 'running',
-    steps: [
+    steps: pasos ? pasos.map(x => ({ ...x, state: 'pending' as const })) : [
       { id: 'proxy', label: 'Preparando los videos para editar', state: 'pending' },
       { id: 'voz', label: 'Limpiando el ruido y nivelando el volumen de la voz', state: 'pending' },
       { id: 'texto', label: 'Convirtiendo el audio en texto', state: 'pending' },
@@ -564,8 +574,11 @@ async function transcribe(proxy: string, outPrefix: string, idioma: string) {
   const raw = await readJson<{ transcription: { text: string; offsets: { from: number; to: number } }[] }>(outPrefix + '.whisper.json', { transcription: [] })
   await fsp.rm(outPrefix + '.whisper.json', { force: true })
   const words: { i: number; t0: number; t1: number; w: string }[] = []
+  let marca = false     // Whisper marca silencios y música entre corchetes ("[", "Silence", "]", "[Música]", "(risas)"): no son palabras dichas
   for (const s of raw.transcription) {
     const t = s.text.trim(); if (!t) continue
+    if (/^[[(]/.test(t)) marca = true
+    if (marca) { if (/[\])]$/.test(t)) marca = false; continue }
     words.push({ i: words.length, t0: +(s.offsets.from / 1000).toFixed(2), t1: +(s.offsets.to / 1000).toFixed(2), w: t })
   }
   await fsp.writeFile(outPrefix + '.words.json', JSON.stringify(words))
@@ -662,15 +675,26 @@ async function etapaDe(slug: string): Promise<Etapa> {
 const ponerEtapa = async (slug: string, etapa: Etapa) => { await fsp.mkdir(path.dirname(fasePath(slug)), { recursive: true }); await writeJson(fasePath(slug), { etapa, actualizado: new Date().toISOString() }) }
 const MSG_BLOQUEO = 'El video ya está en el editor: los cambios grandes se hacen por el chat con Claude o a mano en el editor.'
 interface PasoEdicion { id: string; label: string; estado: 'pendiente' | 'en_curso' | 'hecho' | 'omitido'; detalle?: string }
-const PASOS_EDICION: PasoEdicion[] = [
-  { id: 'guion', label: 'Armando el video con tu guion (cortes con colchón de 30 ms)', estado: 'pendiente' },
-  { id: 'voz', label: 'Voz limpia y pareja', estado: 'pendiente' },
-  { id: 'zonas', label: 'Poniendo las tomas, imágenes y animaciones que aceptaste', estado: 'pendiente' },
-  { id: 'movimiento', label: 'Zooms y cambios de plano para que el video no se vea quieto', estado: 'pendiente' },
-  { id: 'color', label: 'Luces y color', estado: 'pendiente' },
-  { id: 'textos', label: 'Subtítulos y textos según el estilo', estado: 'pendiente' },
-  { id: 'revision', label: 'Revisando el resultado', estado: 'pendiente' },
-]
+/** Pasos que ve el usuario en "Editando tu video". Las tomas de apoyo y los subtítulos ya no van aquí: son funciones aparte del editor. */
+const PASOS_EDICION: Record<'hablado' | 'voz', PasoEdicion[]> = {
+  hablado: [
+    { id: 'guion', label: 'Armando el video con tu guion (cortes con colchón de 30 ms)', estado: 'pendiente' },
+    { id: 'voz', label: 'Voz limpia y pareja', estado: 'pendiente' },
+    { id: 'movimiento', label: 'Zooms y cambios de plano para que el video no se vea quieto', estado: 'pendiente' },
+    { id: 'color', label: 'Luces y color', estado: 'pendiente' },
+    { id: 'revision', label: 'Revisando el resultado', estado: 'pendiente' },
+  ],
+  voz: [
+    { id: 'guion', label: 'Preparando tu voz y tus tomas', estado: 'pendiente' },
+    { id: 'texto', label: 'Pasando la voz a texto y ubicando cada palabra en el tiempo', estado: 'pendiente' },
+    { id: 'voz', label: 'Voz limpia y pareja', estado: 'pendiente' },
+    { id: 'zonas', label: 'Poniendo imágenes sobre la voz (tus tomas o lo que pediste)', estado: 'pendiente' },
+    { id: 'movimiento', label: 'Ritmo y movimiento para que el video no se vea quieto', estado: 'pendiente' },
+    { id: 'color', label: 'Luces y color', estado: 'pendiente' },
+    { id: 'revision', label: 'Revisando el resultado', estado: 'pendiente' },
+  ],
+}
+const pasosDe = (t?: TipoVideo) => PASOS_EDICION[t === 'voz' ? 'voz' : 'hablado']
 
 
 /** Aplica el guion revisado a la edición: reconstruye la pista principal con sus tramos (colchón de 30 ms). */
@@ -842,6 +866,158 @@ async function processProjectInner(job: Job) {
   }
 }
 
+/** Crea las copias livianas (video), las imágenes reducidas y el audio de vista previa del material que aún no está en la edición. */
+async function prepararAssets(slug: string, known: Set<string>, n0: number, filtro: (f: Fuente) => boolean = () => true): Promise<{ nuevos: AssetInfo[]; omitidos: string[] }> {
+  let n = n0
+  const nuevos: AssetInfo[] = [], omitidos: string[] = []
+  const d = projDir(slug)
+  for (const f of (await listMaterial(slug)).filter(filtro)) {
+    if (!f.existe || known.has(f.ruta)) continue
+    n++
+    if (f.tipo === 'imagen') {         // imagen: copia liviana (máx. 2160 px de lado largo) que el editor y la exportación usan; la original no se toca
+      const alfa = /\.(png|webp|gif|avif)$/i.test(f.ruta), dst = path.join(d, 'proxies', `${f.stem}.img.${alfa ? 'png' : 'jpg'}`)
+      await fsp.mkdir(path.dirname(dst), { recursive: true })
+      if (!(await exists(dst))) await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', f.ruta, '-frames:v', '1', '-vf', "scale='if(gt(iw,ih),min(2160,iw),-2)':'if(gt(iw,ih),-2,min(2160,ih))'", ...(alfa ? [] : ['-q:v', '3']), dst])
+      const pr = await probe(dst); if (!pr || !(await exists(dst))) { omitidos.push(f.name); continue }
+      nuevos.push({ id: `i${n}`, name: f.stem, kind: 'image', proxy: `api/files/proyectos/${slug}/proxies/${encodeURIComponent(f.stem)}.img.${alfa ? 'png' : 'jpg'}`, original: f.ruta, duration: 3600, fps: 0, width: pr.width, height: pr.height })
+      continue
+    }
+    if (f.tipo === 'video') {
+      const pr = await probe(f.ruta); if (!pr) { omitidos.push(f.name); continue }
+      const dst = path.join(d, 'proxies', `${f.stem}.proxy.mp4`)
+      await fsp.mkdir(path.dirname(dst), { recursive: true })
+      if (!(await exists(dst))) await makeProxy(f.ruta, dst, pr.duration, () => {})
+      nuevos.push({ id: `a${n}`, name: f.stem, kind: 'video', proxy: `api/files/proyectos/${slug}/proxies/${encodeURIComponent(f.stem)}.proxy.mp4`, original: f.ruta, ...pr })
+    } else {
+      await ensurePreview(f.ruta, path.join(d, '.previews'), f.id)
+      const dur = Number((await run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f.ruta])).out.trim())
+      if (!(await exists(path.join(d, '.previews', f.id + '.m4a'))) || !(dur > 0)) { omitidos.push(f.name); continue }
+      nuevos.push({ id: `m${n}`, name: f.stem, kind: 'audio', proxy: `api/files/proyectos/${slug}/.previews/${encodeURIComponent(f.id)}.m4a`, original: f.ruta, duration: dur, fps: 0, width: 0, height: 0 })
+    }
+  }
+  return { nuevos, omitidos }
+}
+
+// --- palabras con tiempo exacto: Whisper da el TEXTO y la alineación por audio (wav2vec2) el segundo de cada palabra (~30–50 ms) ---
+const ALIN_PY = path.join(os.homedir(), '.gojaguar-alinear', process.platform === 'win32' ? 'Scripts' : 'bin', process.platform === 'win32' ? 'python.exe' : 'python')
+interface PalabraT { w: string; t0: number; t1: number }
+const mtime = async (f: string) => (await fsp.stat(f).catch(() => null))?.mtimeMs ?? 0
+/** Texto de un archivo (audio o video): lo transcribe con Whisper solo si aún no existe. */
+async function asegurarTexto(slug: string, stem: string, fuente: string, idioma: string) {
+  const pref = path.join(projDir(slug), 'transcripciones', stem)
+  if (await exists(pref + '.words.json')) return
+  const t = await toolsStatus()
+  if (!t.whisper || !t.whisperModel) throw new Error(!t.whisper ? 'Falta whisper-cli. Corre: npm run instalar -- --instalar' : `Falta el modelo de voz (${MODEL}). Corre: npm run instalar -- --instalar`)
+  await fsp.mkdir(path.dirname(pref), { recursive: true })
+  await transcribe(fuente, pref, idioma)
+}
+/** Tiempos exactos por palabra (en segundos del archivo). Se guardan en analisis/<stem>.palabras.json y se reusan mientras el texto no cambie. */
+async function alinearPalabras(slug: string, stem: string, fuente: string): Promise<PalabraT[]> {
+  const d = projDir(slug), words = path.join(d, 'transcripciones', `${stem}.words.json`), out = path.join(d, 'analisis', `${stem}.palabras.json`)
+  if ((await exists(out)) && (await mtime(out)) >= (await mtime(words))) return readJson<PalabraT[]>(out, [])
+  if (!fs.existsSync(ALIN_PY)) throw new Error('Falta la alineación por audio (imprescindible para cortar y sincronizar). Corre: npm run instalar -- --instalar')
+  await fsp.mkdir(path.dirname(out), { recursive: true })
+  const wav = path.join(d, 'analisis', `${stem}.16k.wav`)
+  const a = await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', fuente, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', wav])
+  if (a.code !== 0) throw new Error(`No pude sacar el audio de "${stem}"`)
+  const r = await run(ALIN_PY, [path.join(HERE, '../../../scripts/alinear-palabras.py'), wav, words, out])
+  await fsp.rm(wav, { force: true })
+  if (r.code !== 0 || !(await exists(out))) throw new Error('La alineación por audio falló: ' + (r.err || r.out).slice(-200))
+  return readJson<PalabraT[]>(out, [])
+}
+
+/** Voz en off: prepara la voz y las tomas, pasa la voz a texto con tiempos exactos, arma el proyecto y le deja el pedido a Claude. */
+const PASOS_VOZ = [{ id: 'proxy', label: 'Preparando tu voz y tus tomas' }, { id: 'texto', label: 'Pasando la voz a texto' }, { id: 'alinear', label: 'Ubicando cada palabra en el tiempo' }, { id: 'base', label: 'Armando el proyecto' }]
+async function prepararVozEnOff(job: Job) {
+  const slug = job.slug, d = projDir(slug)
+  const set = (id: string, x: Partial<Step>) => { if (job.cancelada) throw new Error('Cancelado'); return Object.assign(step(job, id), x) }
+  try {
+    const meta = (await loadMeta(slug))!
+    const mat = await listMaterial(slug)
+    const voces = mat.filter(f => f.rol === 'principal' && f.tipo !== 'imagen' && f.existe)
+    if (!voces.length) throw new Error('Falta la voz: agrega el audio (o video) con tu voz en off.')
+    for (const sub of ['proxies', 'transcripciones', 'analisis', 'salidas']) await fsp.mkdir(path.join(d, sub), { recursive: true })
+    set('proxy', { state: 'running' })
+    const { nuevos, omitidos } = await prepararAssets(slug, new Set(), 0)
+    const vozAssets = nuevos.filter(a => voces.some(v => v.ruta === a.original))
+    if (!vozAssets.length) throw new Error('No pude leer el archivo de la voz' + (omitidos.length ? `: ${omitidos.join(', ')}` : ''))
+    set('proxy', { state: 'done', detail: `${vozAssets.length} voz · ${nuevos.length - vozAssets.length} tomas${omitidos.length ? ` · sin usar: ${omitidos.join(', ')}` : ''}` })
+    set('texto', { state: 'running' })
+    for (const a of vozAssets) await asegurarTexto(slug, a.name, a.original!, meta.idioma)
+    set('texto', { state: 'done' })
+    set('alinear', { state: 'running' })
+    let palabras = 0
+    for (const a of vozAssets) palabras += (await alinearPalabras(slug, a.name, a.original!)).length
+    set('alinear', { state: 'done', detail: `${palabras} palabras` })
+    set('base', { state: 'running' })
+    const store = new Store(createProject(meta.name, { width: 1080, height: 1920, fps: 30 }))
+    for (const a of nuevos) exec(store, { op: 'import_asset', asset: a })
+    let t = 0
+    for (const a of vozAssets) {      // la voz va primero: si es video, en la pista principal; si es audio, como pista de audio desde el inicio (una tras otra)
+      if (a.kind === 'video') exec(store, { op: 'add_clip', asset: a.id, src_in: 0, src_out: a.duration })
+      else { exec(store, { op: 'add_overlay', asset: a.id, start: t, src_in: 0, src_out: a.duration }); t += a.duration }
+    }
+    await fsp.writeFile(path.join(d, 'proyecto.gojaguar'), serialize(store.project))
+    await writeJson(path.join(d, 'proyecto.json'), { ...meta, procesado: new Date().toISOString(), assets: nuevos })
+    await ponerEtapa(slug, 'editando')
+    await writeJson(progresoPath(slug), { pasos: pasosDe('voz').map(x => x.id === 'guion' ? { ...x, estado: 'hecho', detalle: `${nuevos.length} archivos` } : x.id === 'texto' ? { ...x, estado: 'hecho', detalle: `${palabras} palabras` } : x) })
+    set('base', { state: 'done' })
+    job.resultado = await crearSolicitud(slug, 'edicion', [])
+    job.status = 'done'
+  } catch (e) {
+    const cur = job.steps.find(x => x.state === 'running')
+    if (cur) { cur.state = job.cancelada ? 'skipped' : 'error'; cur.detail = (e as Error).message }
+    job.status = job.cancelada ? 'cancelado' : 'error'; job.error = (e as Error).message
+    procsDe.delete(job.id)
+  }
+}
+
+/** Subtítulos automáticos: palabras con tiempo exacto de cada archivo con voz (el editor las pasa a la línea de tiempo y arma las líneas). */
+async function palabrasDeAssets(job: Job, assets: AssetInfo[]) {
+  const set = (id: string, x: Partial<Step>) => { if (job.cancelada) throw new Error('Cancelado'); return Object.assign(step(job, id), x) }
+  try {
+    const meta = (await loadMeta(job.slug))!, porAsset: Record<string, PalabraT[]> = {}
+    set('texto', { state: 'running' })
+    for (const [k, a] of assets.entries()) { set('texto', { detail: `${a.name} (${k + 1}/${assets.length})` }); await asegurarTexto(job.slug, a.name, a.proxy ? fromApi(a.proxy) : a.original!, meta.idioma) }
+    set('texto', { state: 'done', detail: undefined })
+    set('alinear', { state: 'running' })
+    for (const [k, a] of assets.entries()) { set('alinear', { detail: `${a.name} (${k + 1}/${assets.length})` }); porAsset[a.id] = await alinearPalabras(job.slug, a.name, a.proxy ? fromApi(a.proxy) : a.original!) }
+    set('alinear', { state: 'done', detail: undefined })
+    job.resultado = porAsset; job.status = 'done'
+  } catch (e) {
+    const cur = job.steps.find(x => x.state === 'running')
+    if (cur) { cur.state = job.cancelada ? 'skipped' : 'error'; cur.detail = (e as Error).message }
+    job.status = job.cancelada ? 'cancelado' : 'error'; job.error = (e as Error).message
+    procsDe.delete(job.id)
+  }
+}
+
+// --- MARCAS DE ESTILOS: cómo edita el usuario para una marca (subtítulos, animaciones, transiciones, efectos de sonido, edición) ---
+// biblioteca/marcas/<id>/ { marca.json (nombre, fuentes, valores exactos de subtítulos), <aspecto>.md (lo escribe Claude: corto, solo reglas), fuentes/<fid>/hoja.jpg }
+const ASPECTOS = ['subtitulos', 'animaciones', 'transiciones', 'sonido', 'edicion'] as const
+type Aspecto = typeof ASPECTOS[number]
+/** Valores EXACTOS de los subtítulos de la marca: el botón "Generar subtítulos" los aplica por código, sin gastar tokens. */
+interface EstiloSub { fuente?: string; peso?: number; color?: string; activo?: string; contorno?: string; tamano?: number; altura?: number; maxPalabras?: number; mayusculas?: boolean; animacion?: 'karaoke' | 'simple' }
+interface FuenteMarca { id: string; tipo: 'video' | 'texto'; nombre?: string; ruta?: string; texto?: string; aspectos: Aspecto[]; creada: string; solicitud?: string }
+interface Marca { id: string; nombre: string; creada: string; subtitulos?: EstiloSub; fuentes: FuenteMarca[] }
+const marcaDir = (id: string) => path.join(MARCAS, id)
+const leerMarca = (id: string) => isSlug(id) ? readJson<Marca | null>(path.join(marcaDir(id), 'marca.json'), null) : Promise.resolve(null)
+const guardarMarca = (m: Marca) => writeJson(path.join(marcaDir(m.id), 'marca.json'), m)
+async function resumenMarca(m: Marca) {
+  const sols = new Map<string, Solicitud>()
+  for (const f of m.fuentes) if (f.solicitud) { const x = await leerSolicitud(f.solicitud); if (x) sols.set(f.solicitud, x) }
+  const estadoDe = (f: FuenteMarca) => { const x = f.solicitud ? sols.get(f.solicitud) : null; return !x ? 'aprendida' : x.estado === 'hecho' ? 'aprendida' : x.estado === 'error' || x.estado === 'cancelado' ? 'error' : 'aprendiendo' }
+  const aspectos = {} as Record<Aspecto, { definido: boolean; fuentes: number }>
+  for (const a of ASPECTOS) aspectos[a] = { definido: await exists(path.join(marcaDir(m.id), `${a}.md`)), fuentes: m.fuentes.filter(f => f.aspectos.includes(a)).length }
+  return { id: m.id, nombre: m.nombre, creada: m.creada, subtitulos: m.subtitulos ?? null, aspectos, fuentes: m.fuentes.map(f => ({ ...f, estado: estadoDe(f) })) }
+}
+async function listarMarcas() {
+  await fsp.mkdir(MARCAS, { recursive: true })
+  const out = []
+  for (const id of await fsp.readdir(MARCAS)) { const m = await leerMarca(id); if (m) out.push(await resumenMarca(m)) }
+  return out.sort((a, b) => a.nombre.localeCompare(b.nombre))
+}
+
 // --- enrutador -----------------------------------------------------------------------------------------
 async function serveFile(req: IncomingMessage, res: ServerResponse, rel: string) {
   const abs = path.resolve(ROOT, decodeURIComponent(rel))
@@ -880,13 +1056,18 @@ export async function handle(req: IncomingMessage, res: ServerResponse, next: ()
     if (m === 'GET' && p === '/estado') return send(res, 200, { biblioteca: ROOT, herramientas: await toolsStatus(), proyectos: await listProjects(), referencias: await listReferences() })
 
     if (m === 'POST' && p === '/proyectos') {
-      const { name, idioma } = JSON.parse((await readBody(req)) || '{}') as { name?: string; idioma?: string }
+      const { name, idioma, tipo, marca } = JSON.parse((await readBody(req)) || '{}') as { name?: string; idioma?: string; tipo?: string; marca?: string }
+      const tipoVideo: TipoVideo = TIPOS_VIDEO.includes(tipo as TipoVideo) ? tipo as TipoVideo : 'hablado'
       const nombre = (name ?? '').trim(); if (!nombre) return send(res, 400, { error: 'Falta el nombre' })
       let slug = slugify(nombre), i = 2
       while (await exists(projDir(slug))) slug = `${slugify(nombre)}-${i++}`
       for (const sub of ['material', 'proxies', 'transcripciones', 'analisis', 'salidas']) await fsp.mkdir(path.join(projDir(slug), sub), { recursive: true })
-      const meta: ProjectMeta = { name: nombre, slug, createdAt: new Date().toISOString(), idioma: idioma || 'auto', referencias: [] }
+      const meta: ProjectMeta = { name: nombre, slug, createdAt: new Date().toISOString(), idioma: idioma || 'auto', referencias: [], tipoVideo, ...(marca && isSlug(marca) && (await exists(path.join(MARCAS, marca, 'marca.json'))) ? { marca } : {}) }
       await writeJson(path.join(projDir(slug), 'proyecto.json'), meta)
+      if (tipoVideo === 'libre') {      // edición libre: directo al editor, en blanco (vertical 1080×1920; se cambia con el botón de formato)
+        await fsp.writeFile(path.join(projDir(slug), 'proyecto.gojaguar'), serialize(createProject(nombre, { width: 1080, height: 1920, fps: 30 })))
+        await ponerEtapa(slug, 'editor')
+      }
       return send(res, 200, meta)
     }
 
@@ -1053,13 +1234,13 @@ export async function handle(req: IncomingMessage, res: ServerResponse, next: ()
         if (etapa === 'editando' && sols.length) return send(res, 200, sols[0])
         const segundos = await aplicarGuion(slug, gu)
         await ponerEtapa(slug, 'editando')
-        await writeJson(progresoPath(slug), { pasos: PASOS_EDICION.map(x => x.id === 'guion' ? { ...x, estado: 'hecho', detalle: `${segundos} s de video` } : x) })
+        await writeJson(progresoPath(slug), { pasos: pasosDe((await loadMeta(slug))?.tipoVideo).map(x => x.id === 'guion' ? { ...x, estado: 'hecho', detalle: `${segundos} s de video` } : x) })
         return send(res, 200, await crearSolicitud(slug, 'edicion', []))
       }
       let etapa = await etapaDe(slug)
       const sol = (await solicitudesDe(slug)).find(x => x.tipo === 'edicion') ?? null
       if (etapa === 'editando' && sol?.estado === 'hecho') { await ponerEtapa(slug, 'editor'); etapa = 'editor'; void run(PY, [path.join(HERE, '../../../scripts/aprender.py'), slug, '--cierre']) }     // cierre: suma lo que aceptó/descartó y sus recomendaciones al perfil     // desde aquí no se vuelve a la creación
-      const pr = await readJson<{ pasos: PasoEdicion[] }>(progresoPath(slug), { pasos: PASOS_EDICION })
+      const pr = await readJson<{ pasos: PasoEdicion[] }>(progresoPath(slug), { pasos: pasosDe((await loadMeta(slug))?.tipoVideo) })
       return send(res, 200, { etapa, solicitud: sol, pasos: pr.pasos })
     }
     if ((g = /^\/proyectos\/([a-z0-9-]+)\/editar\/cancelar$/.exec(p)) && m === 'POST') {   // vuelve a la creación (el video aún no está en el editor)
@@ -1107,6 +1288,118 @@ export async function handle(req: IncomingMessage, res: ServerResponse, next: ()
       return send(res, 200, isSlug(g[1]) ? await solicitudesDe(g[1]) : [])
     }
 
+    // --- MARCAS DE ESTILOS ---
+    if (m === 'GET' && p === '/marcas') return send(res, 200, await listarMarcas())
+    if (m === 'POST' && p === '/marcas') {
+      const { nombre } = JSON.parse((await readBody(req)) || '{}') as { nombre?: string }
+      const n = (nombre ?? '').trim().slice(0, 60); if (!n) return send(res, 400, { error: 'Falta el nombre de la marca' })
+      let id = slugify(n), i = 2
+      while (await exists(marcaDir(id))) id = `${slugify(n)}-${i++}`
+      const mk: Marca = { id, nombre: n, creada: new Date().toISOString(), fuentes: [] }
+      await fsp.mkdir(marcaDir(id), { recursive: true }); await guardarMarca(mk)
+      return send(res, 200, await resumenMarca(mk))
+    }
+    if ((g = /^\/marcas\/([a-z0-9-]+)$/.exec(p)) && m === 'GET') {
+      const mk = await leerMarca(g[1]); if (!mk) return send(res, 404, { error: 'Marca no encontrada' })
+      const md: Record<string, string | null> = {}
+      for (const a of ASPECTOS) md[a] = await fsp.readFile(path.join(marcaDir(mk.id), `${a}.md`), 'utf8').catch(() => null)
+      return send(res, 200, { ...(await resumenMarca(mk)), md })
+    }
+    if ((g = /^\/marcas\/([a-z0-9-]+)$/.exec(p)) && m === 'DELETE') {      // borra la marca (sus .md y hojas); los videos de referencia enlazados no se tocan
+      const mk = await leerMarca(g[1]); if (!mk) return send(res, 404, { error: 'Marca no encontrada' })
+      await fsp.rm(marcaDir(mk.id), { recursive: true, force: true })
+      return send(res, 200, { ok: true })
+    }
+    if ((g = /^\/marcas\/([a-z0-9-]+)\/elegir-video$/.exec(p)) && m === 'POST') {
+      if (!(await leerMarca(g[1]))) return send(res, 404, { error: 'Marca no encontrada' })
+      const rutas = (await pickFiles(true, 'Elige videos de referencia para la marca')).filter(r => tipoDe(r) === 'video')
+      return send(res, 200, { videos: rutas.map(r => ({ ruta: r, nombre: path.basename(r) })) })
+    }
+    // Agregar una referencia (video enlazado o descripción en texto) a uno o varios aspectos → pedido `marca` para que Claude aprenda el estilo
+    if ((g = /^\/marcas\/([a-z0-9-]+)\/fuentes$/.exec(p)) && m === 'POST') {
+      const mk = await leerMarca(g[1]); if (!mk) return send(res, 404, { error: 'Marca no encontrada' })
+      const b = JSON.parse((await readBody(req)) || '{}') as { tipo?: string; ruta?: string; texto?: string; aspectos?: string[]; proyecto?: string }
+      const aspectos = (b.aspectos ?? []).filter((a): a is Aspecto => (ASPECTOS as readonly string[]).includes(a))
+      if (!aspectos.length) return send(res, 400, { error: 'Elige al menos un aspecto (subtítulos, animaciones…)' })
+      const fid = `f-${crypto.randomBytes(3).toString('hex')}`
+      let f: FuenteMarca
+      if (b.tipo === 'video') {
+        if (!b.ruta || !path.isAbsolute(b.ruta) || tipoDe(b.ruta) !== 'video' || !(await exists(b.ruta))) return send(res, 400, { error: 'No encuentro ese video' })
+        f = { id: fid, tipo: 'video', nombre: path.basename(b.ruta), ruta: b.ruta, aspectos, creada: new Date().toISOString() }
+        const dir = path.join(marcaDir(mk.id), 'fuentes', fid); await fsp.mkdir(dir, { recursive: true })
+        void run(PY, [path.join(HERE, '../../../scripts/escenas-contacto.py'), b.ruta, dir, '20'])      // UNA hoja de contacto: lo que Claude mira (ahorra tokens)
+      } else {
+        const t = (b.texto ?? '').trim().slice(0, 4000); if (!t) return send(res, 400, { error: 'Escribe la descripción' })
+        f = { id: fid, tipo: 'texto', texto: t, aspectos, creada: new Date().toISOString() }
+      }
+      const sol = await crearSolicitud(`marca-${mk.id}`, 'marca', [], undefined, { marca: mk.id, fuente: fid, aspectos })
+      f.solicitud = sol.id
+      mk.fuentes.push(f); await guardarMarca(mk)
+      return send(res, 200, await resumenMarca(mk))
+    }
+    if ((g = /^\/marcas\/([a-z0-9-]+)\/fuentes\/([a-z0-9-]+)$/.exec(p)) && m === 'DELETE') {
+      const mk = await leerMarca(g[1]); if (!mk) return send(res, 404, { error: 'Marca no encontrada' })
+      mk.fuentes = mk.fuentes.filter(f => f.id !== g![2]); await guardarMarca(mk)
+      await fsp.rm(path.join(marcaDir(mk.id), 'fuentes', g[2]), { recursive: true, force: true })
+      return send(res, 200, await resumenMarca(mk))
+    }
+    // Preselección de marca del video: la última elegida en cualquier función (subtítulos, transiciones, animaciones, efectos)
+    if ((g = /^\/proyectos\/([a-z0-9-]+)\/marca$/.exec(p)) && m === 'PUT') {
+      const meta = isSlug(g[1]) ? await loadMeta(g[1]) : null
+      if (!meta) return send(res, 404, { error: 'Proyecto no encontrado' })
+      const { marca } = JSON.parse((await readBody(req)) || '{}') as { marca?: string | null }
+      if (marca && !(await leerMarca(marca))) return send(res, 404, { error: 'Marca no encontrada' })
+      if (marca) meta.marca = marca; else delete meta.marca
+      await writeJson(path.join(projDir(g[1]), 'proyecto.json'), meta)
+      return send(res, 200, { marca: meta.marca ?? null })
+    }
+
+    // VOZ EN OFF: botón "Crear mi video" (voz + tomas o una descripción) → prepara todo y le deja el pedido de edición a Claude
+    if ((g = /^\/proyectos\/([a-z0-9-]+)\/voz-en-off$/.exec(p)) && m === 'POST') {
+      const meta = isSlug(g[1]) ? await loadMeta(g[1]) : null
+      if (!meta) return send(res, 404, { error: 'Proyecto no encontrado' })
+      if ((await etapaDe(g[1])) !== 'creacion') return send(res, 409, { error: MSG_BLOQUEO })
+      const mat = await listMaterial(g[1])
+      if (!mat.some(f => f.rol === 'principal' && f.tipo !== 'imagen')) return send(res, 400, { error: 'Falta la voz: agrega el audio (o video) con tu voz en off.' })
+      const notas = (await readJson<{ texto?: string }>(path.join(projDir(g[1]), 'analisis', 'notas-edicion.json'), {})).texto?.trim()
+      if (!mat.some(f => f.rol === 'apoyo') && !notas) return send(res, 400, { error: 'Agrega tus tomas o describe qué quieres que Claude ponga sobre la voz.' })
+      const running = [...jobs.values()].find(j => j.slug === g![1] && j.status === 'running')
+      if (running) return send(res, 200, { jobId: running.id })
+      const job = newJob(g[1], PASOS_VOZ); void jobCtx.run(job, () => prepararVozEnOff(job))
+      return send(res, 200, { jobId: job.id })
+    }
+
+    // SUBTÍTULOS AUTOMÁTICOS (botón del editor): palabras con tiempo exacto de los archivos con voz → el editor arma las líneas karaoke
+    if ((g = /^\/proyectos\/([a-z0-9-]+)\/palabras$/.exec(p)) && m === 'POST') {
+      const file = isSlug(g[1]) ? path.join(projDir(g[1]), 'proyecto.gojaguar') : ''
+      if (!file || !(await exists(file))) return send(res, 404, { error: 'Proyecto no encontrado' })
+      const { assets: ids } = JSON.parse((await readBody(req)) || '{}') as { assets?: string[] }
+      const assets = parseProject(await fsp.readFile(file, 'utf8')).assets.filter(a => ids?.includes(a.id) && a.kind !== 'image')
+      if (!assets.length) return send(res, 400, { error: 'No hay voz en la línea de tiempo para sacar subtítulos.' })
+      const job = newJob(g[1], [{ id: 'texto', label: 'Pasando la voz a texto' }, { id: 'alinear', label: 'Ubicando cada palabra en el tiempo' }])
+      void jobCtx.run(job, () => palabrasDeAssets(job, assets))
+      return send(res, 200, { jobId: job.id })
+    }
+
+    // TOMAS DE APOYO desde el editor: elegir archivos (se enlazan y se preparan) y luego pedirle a Claude que las ubique según lo que se dice
+    if ((g = /^\/proyectos\/([a-z0-9-]+)\/tomas-apoyo\/elegir$/.exec(p)) && m === 'POST') {
+      const file = isSlug(g[1]) ? path.join(projDir(g[1]), 'proyecto.gojaguar') : ''
+      if (!file || !(await exists(file))) return send(res, 404, { error: 'Proyecto no encontrado' })
+      const rutas = await pickFiles(true, 'Elige tus tomas de apoyo (videos o imágenes)', true)
+      if (!rutas.length) return send(res, 200, { assets: [], omitidos: [], tomas: [], cancelado: true })
+      const ag = await linkMaterial(g[1], rutas, 'apoyo')
+      const project = parseProject(await fsp.readFile(file, 'utf8'))
+      const elegidas = new Set(rutas)
+      const r = await prepararAssets(g[1], new Set(project.assets.map(a => a.original ?? '')), project.assets.reduce((mx, a) => Math.max(mx, Number(/(\d+)$/.exec(a.id)?.[1] ?? 0)), 0), f => elegidas.has(f.ruta))
+      return send(res, 200, { assets: r.nuevos, omitidos: [...(ag as unknown as { ignorados: string[] }).ignorados, ...r.omitidos], tomas: r.nuevos.map(a => a.name) })
+    }
+    if ((g = /^\/proyectos\/([a-z0-9-]+)\/tomas-apoyo\/pedido$/.exec(p)) && m === 'POST') {
+      if (!isSlug(g[1]) || !(await loadMeta(g[1]))) return send(res, 404, { error: 'Proyecto no encontrado' })
+      const { tomas } = JSON.parse((await readBody(req)) || '{}') as { tomas?: string[] }
+      if (!tomas?.length) return send(res, 400, { error: 'No hay tomas nuevas' })
+      return send(res, 200, await crearSolicitud(g[1], 'apoyo', [], undefined, { tomas: tomas.map(String).slice(0, 50) }))
+    }
+
     // Prepara para el editor los archivos del Material que aún no están en la edición (proxy liviano de video, audio de vista previa)
     if ((g = /^\/proyectos\/([a-z0-9-]+)\/preparar$/.exec(p)) && m === 'POST') {
       const meta = isSlug(g[1]) ? await loadMeta(g[1]) : null
@@ -1114,35 +1407,8 @@ export async function handle(req: IncomingMessage, res: ServerResponse, next: ()
       if (!meta) return send(res, 404, { error: 'Proyecto no encontrado' })
       if (!(await exists(file))) return send(res, 400, { error: 'Primero crea la edición con "Recorta silencios y errores"' })
       const project = JSON.parse(await fsp.readFile(file, 'utf8')).project as { assets: AssetInfo[] }
-      const known = new Set(project.assets.map(a => a.original))
-      let n = project.assets.reduce((mx, a) => Math.max(mx, Number(/(\d+)$/.exec(a.id)?.[1] ?? 0)), 0)
-      const nuevos: AssetInfo[] = [], omitidos: string[] = []
-      const d = projDir(g[1])
-      for (const f of await listMaterial(g[1])) {
-        if (!f.existe || known.has(f.ruta)) continue
-        n++
-        if (f.tipo === 'imagen') {         // imagen: copia liviana (máx. 2160 px de lado largo) que el editor y la exportación usan; la original no se toca
-          const alfa = /\.(png|webp|gif|avif)$/i.test(f.ruta), dst = path.join(d, 'proxies', `${f.stem}.img.${alfa ? 'png' : 'jpg'}`)
-          await fsp.mkdir(path.dirname(dst), { recursive: true })
-          if (!(await exists(dst))) await run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-i', f.ruta, '-frames:v', '1', '-vf', "scale='if(gt(iw,ih),min(2160,iw),-2)':'if(gt(iw,ih),-2,min(2160,ih))'", ...(alfa ? [] : ['-q:v', '3']), dst])
-          const pr = await probe(dst); if (!pr || !(await exists(dst))) { omitidos.push(f.name); continue }
-          nuevos.push({ id: `i${n}`, name: f.stem, kind: 'image', proxy: `api/files/proyectos/${g[1]}/proxies/${encodeURIComponent(f.stem)}.img.${alfa ? 'png' : 'jpg'}`, original: f.ruta, duration: 3600, fps: 0, width: pr.width, height: pr.height })
-          continue
-        }
-        if (f.tipo === 'video') {
-          const pr = await probe(f.ruta); if (!pr) { omitidos.push(f.name); continue }
-          const dst = path.join(d, 'proxies', `${f.stem}.proxy.mp4`)
-          await fsp.mkdir(path.dirname(dst), { recursive: true })
-          if (!(await exists(dst))) await makeProxy(f.ruta, dst, pr.duration, () => {})
-          nuevos.push({ id: `a${n}`, name: f.stem, kind: 'video', proxy: `api/files/proyectos/${g[1]}/proxies/${encodeURIComponent(f.stem)}.proxy.mp4`, original: f.ruta, ...pr })
-        } else {
-          await ensurePreview(f.ruta, path.join(d, '.previews'), f.id)
-          const dur = Number((await run('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', f.ruta])).out.trim())
-          if (!(await exists(path.join(d, '.previews', f.id + '.m4a'))) || !(dur > 0)) { omitidos.push(f.name); continue }
-          nuevos.push({ id: `m${n}`, name: f.stem, kind: 'audio', proxy: `api/files/proyectos/${g[1]}/.previews/${encodeURIComponent(f.id)}.m4a`, original: f.ruta, duration: dur, fps: 0, width: 0, height: 0 })
-        }
-      }
-      return send(res, 200, { assets: nuevos, omitidos })
+      const r = await prepararAssets(g[1], new Set(project.assets.map(a => a.original)), project.assets.reduce((mx, a) => Math.max(mx, Number(/(\d+)$/.exec(a.id)?.[1] ?? 0)), 0))
+      return send(res, 200, { assets: r.nuevos, omitidos: r.omitidos })
     }
 
     // --- voz limpia y pareja: crea (si falta) el audio procesado de cada video del proyecto; el editor lo usa en la vista previa ---
